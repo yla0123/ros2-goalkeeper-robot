@@ -2,31 +2,35 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, SetEnvironmentVariable
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+
 def generate_launch_description():
-    # Locate the installed simulation and robot-description resources.
     sim_pkg = get_package_share_directory('goalkeeper_sim')
     desc_pkg = get_package_share_directory('goalkeeper_description')
 
-    # Model geometry is generated from config/keeper.design.json.
-    world_file  = os.path.join(sim_pkg, 'worlds', 'goalkeeper_world.sdf')
-    urdf_file   = os.path.join(desc_pkg, 'urdf', 'goalkeeper.urdf')
+    world_file = os.path.join(sim_pkg, 'worlds', 'goalkeeper_world.sdf')
+    urdf_file = os.path.join(desc_pkg, 'urdf', 'goalkeeper.urdf')
     models_path = os.path.join(sim_pkg, 'models')
 
-    # Add local model resources while preserving existing resource paths.
+    enable_shooter_arg = DeclareLaunchArgument(
+        'enable_shooter',
+        default_value='true',
+        description='Whether to launch penalty_shooter shooter_node'
+    )
+
     set_env_vars = SetEnvironmentVariable(
         name='GZ_SIM_RESOURCE_PATH',
         value=os.pathsep.join(filter(None, [models_path, os.environ.get('GZ_SIM_RESOURCE_PATH', '')]))
     )
 
-    # Load and publish the goalkeeper URDF for spawning and visualization.
     with open(urdf_file, 'r') as infp:
         robot_description_content = infp.read()
 
-    # This publishes transforms; it does not execute a planned motion.
     robot_state_publisher_node = Node(
         package='robot_state_publisher',
         executable='robot_state_publisher',
@@ -34,7 +38,6 @@ def generate_launch_description():
         parameters=[{'robot_description': robot_description_content, 'use_sim_time': True}]
     )
 
-    # Start Gazebo Harmonic with the regulation-size goal.
     gz_sim_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
@@ -42,7 +45,6 @@ def generate_launch_description():
         launch_arguments={'gz_args': f'"{world_file}"'}.items()
     )
 
-    # Spawn at ground height: the URDF defines its own pivot elevation.
     spawn_robot = Node(
         package='ros_gz_sim',
         executable='create',
@@ -65,6 +67,9 @@ def generate_launch_description():
             '/world/goalkeeper_world/wrench/clear@ros_gz_interfaces/msg/Entity]gz.msgs.Entity',
 
             '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
+            '/model/soccer_ball/pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose',
+
+            '/world/goalkeeper_world/dynamic_pose/info@tf2_msgs/msg/TFMessage[gz.msgs.Pose_V',
 
             '/model/goalkeeper_robot/joint_trajectory'
             '@trajectory_msgs/msg/JointTrajectory]'
@@ -86,12 +91,13 @@ def generate_launch_description():
         arguments=['/goalkeeper/camera/depth_image'],
         output='screen'
     )
-    
+
     penalty_shooter = Node(
         package='penalty_shooter',
         executable='shooter_node',
         output='screen',
-        parameters=[{'use_sim_time': True}],
+        parameters=[{'use_sim_time': True, 'manual_mode': True, 'kick_delay': 1.0}],
+        condition=IfCondition(LaunchConfiguration('enable_shooter')),
     )
 
     goalkeeper_control = Node(
@@ -109,7 +115,9 @@ def generate_launch_description():
             'use_sim_time': True
         }]
     )
+
     return LaunchDescription([
+        enable_shooter_arg,
         set_env_vars,
         gz_sim_launch,
         robot_state_publisher_node,

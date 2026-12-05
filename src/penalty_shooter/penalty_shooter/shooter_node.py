@@ -3,6 +3,8 @@ from rclpy.node import Node
 
 from ros_gz_interfaces.msg import Entity, EntityWrench
 from ros_gz_interfaces.srv import DeleteEntity, SpawnEntity
+from std_msgs.msg import Float64MultiArray
+from std_srvs.srv import Trigger
 
 # import math
 import random
@@ -14,6 +16,17 @@ class PenaltyShooter(Node):
 
     def __init__(self):
         super().__init__('penalty_shooter')
+
+        # --- v5: Schuss auf Anforderung (RL-Env loest jeden Schuss selbst aus) ---
+        self.declare_parameter('manual_mode', False)   # True: kein automatischer Zyklus
+        self.declare_parameter('kick_delay', 1.0)      # Wartezeit zwischen Ball-Spawn und Schuss (nur manual_mode)
+        self._manual_mode = bool(self.get_parameter('manual_mode').value)
+        self._kick_delay = float(self.get_parameter('kick_delay').value)
+        self._shot_id = 0
+        self._busy = False
+        self._busy_since = 0.0
+        self._shot_info_pub = self.create_publisher(Float64MultiArray, '/penalty_shooter/shot_info', 10)
+        self.create_service(Trigger, '/penalty_shooter/shoot', self._on_shoot)
 
         self.publisher = self.create_publisher(EntityWrench, '/world/goalkeeper_world/wrench', 10)
 
@@ -41,6 +54,8 @@ class PenaltyShooter(Node):
 
         self._curve_timer = None
         self._spawn_delay_timer = None
+        self._kick_timer = None
+        self._reset_timer = None
 
     def kick_ball(self):
 
@@ -65,20 +80,44 @@ class PenaltyShooter(Node):
         self._curve_publisher.publish(curve_msg)
 
         self.get_logger().info('Ball kicked!')
-        self._reset_timer = self.create_timer(1.5, self._reset_after_shot)
+
+        # --- v5: Schussdaten fuer den RL-Env veroeffentlichen ---
+        self._shot_id += 1
+        self._busy = False
+        info = Float64MultiArray()
+        info.data = [float(self._shot_id), float(target_y), float(target_z),
+                     float(flight_time), float(curve_accel)]
+        self._shot_info_pub.publish(info)
+
+        if not self._manual_mode:
+            self._reset_timer = self.create_timer(1.5, self._reset_after_shot)
         self._curve_timer = self.create_timer(flight_time, self._stop_curve)
 
-        # self.get_logger().info(
-        #     f'Target=({target_x:.2f}, {target_y:.2f}, {target_z:.2f}), '
-        #     f'T={flight_time:.2f}s, curve={curve_accel:.2f} m/s^2'
-        # )
     # ============= Delete and Respawn the ball =============
     def _start_shooting(self):
         self._startup_timer.cancel()
 
+        if self._manual_mode:
+            self.get_logger().info('manual_mode: warte auf Service /penalty_shooter/shoot')
+            return
+
         self.get_logger().info('Starting penalty shots')
 
         self.reset_ball()
+
+    def _on_shoot(self, request, response):
+        # v5: vom RL-Env aufgerufen -> Ball zuruecksetzen, nach kick_delay wird geschossen
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if self._busy and (now - self._busy_since) < 6.0:
+            response.success = True
+            response.message = 'sequence already running'
+            return response
+        self._busy = True
+        self._busy_since = now
+        self.reset_ball()
+        response.success = True
+        response.message = 'shot sequence started'
+        return response
 
     def reset_ball(self):
 
@@ -106,8 +145,8 @@ class PenaltyShooter(Node):
             response = future.result()
 
             if not response.success:
-                self.get_logger().error('Failed to delete ball')
-                return
+                # v5: nicht abbrechen (Ball existiert evtl. nicht) -> trotzdem neu spawnen
+                self.get_logger().warn('Delete ball fehlgeschlagen - spawne trotzdem')
 
             # Wait briefly before spawning a new model with the same name.
             self._spawn_delay_timer = self.create_timer(0.1,self._spawn_after_delete)
@@ -150,8 +189,8 @@ class PenaltyShooter(Node):
             if response.success:
                 self.get_logger().info('Ball reset successfully')
 
-                self._kick_timer = self.create_timer(1.5, self._kick_after_reset)
-                # start another kick after 1 sec
+                delay = self._kick_delay if self._manual_mode else 1.5
+                self._kick_timer = self.create_timer(delay, self._kick_after_reset)
             else:
                 self.get_logger().error('Failed to spawn ball')
 
@@ -229,8 +268,6 @@ class PenaltyShooter(Node):
         msg.wrench.torque.z = torque_z
 
         return msg
-
-
 
 
 def main(args=None):

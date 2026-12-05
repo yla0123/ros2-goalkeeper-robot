@@ -25,17 +25,17 @@
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </joint>
 
-  <!-- Sliding chassis -->
+  <!-- Sliding chassis (lightweight frame: 18.0 kg) -->
   <link name="keeper_chassis">
 
-    <!-- Approximate chassis mass: shell 37 kg + support 1 kg + wheels 4 kg = 42 kg -->
+    <!-- Scaled inertia from 42.0 kg to 18.0 kg (factor 18/42) -->
     <inertial>
       <origin xyz="0 0 0.11" rpy="0 0 0"/>
-      <mass value="42.0"/>
+      <mass value="18.0"/>
       <inertia
-        ixx="2.69815"
-        iyy="2.13815"
-        izz="4.49750"
+        ixx="1.15635"
+        iyy="0.91635"
+        izz="1.92750"
         ixy="0.0"
         ixz="0.0"
         iyz="0.0"/>
@@ -132,8 +132,8 @@
     <limit
       lower="-3.55"
       upper="3.55"
-      velocity="2.0"
-      effort="650.0"/>
+      velocity="4.0"
+      effort="1000.0"/>
   </joint>
 
   <gazebo reference="keeper_chassis">
@@ -172,18 +172,17 @@
             rpy="0 0 3.14159"/>
   </joint>
 
-
-  <!-- Tilting goalkeeper panel -->
+  <!-- Tilting goalkeeper panel (lightweight panel: 12.0 kg) -->
   <link name="keeper_panel">
 
-    <!-- Approximate combined panel mass: rectangle 25 kg + diamond 18 kg = 43 kg -->
+    <!-- Scaled inertia from 43.0 kg to 12.0 kg (factor 12/43) -->
     <inertial>
       <origin xyz="-0.0167 0 0.948" rpy="0 0 0"/>
-      <mass value="43.0"/>
+      <mass value="12.0"/>
       <inertia
-        ixx="21.44"
-        iyy="13.91"
-        izz="7.54"
+        ixx="5.98326"
+        iyy="3.88186"
+        izz="2.10419"
         ixy="0.0"
         ixz="0.0"
         iyz="0.0"/>
@@ -239,7 +238,7 @@
     <origin xyz="0 0 0.22" rpy="0 0 0"/>
     <axis xyz="1 0 0"/>
     <!-- avoid hitting the ground -->
-    <limit 
+    <limit
       lower="-1.0"
       upper="1.0"
       velocity="6.5"
@@ -257,13 +256,13 @@
 
       <joint_name>slide_joint</joint_name>
       <initial_position>0.0</initial_position>
-      <position_p_gain>800</position_p_gain>
+      <position_p_gain>650</position_p_gain>
       <position_i_gain>0</position_i_gain>
-      <position_d_gain>250</position_d_gain>
+      <position_d_gain>220</position_d_gain>
       <position_i_max>0</position_i_max>
       <position_i_min>0</position_i_min>
-      <position_cmd_max>650</position_cmd_max>
-      <position_cmd_min>-650</position_cmd_min>
+      <position_cmd_max>1000</position_cmd_max>
+      <position_cmd_min>-1000</position_cmd_min>
 
       <joint_name>tilt_joint</joint_name>
       <initial_position>0.0</initial_position>
@@ -311,4 +310,3 @@
   </gazebo>
 
 </robot>
-
