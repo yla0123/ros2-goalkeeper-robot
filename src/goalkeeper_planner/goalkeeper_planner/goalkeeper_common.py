@@ -32,6 +32,14 @@ SLIDE_VMAX = 4.0            # m/s, wie max_slide_vel im alten Env (URDF velocity
 T_MAX = 0.9                 # laengste Flugzeit des Shooters
 OBS_DIM = 9
 
+# Schlitten wie in Gazebo (aus Messung der Sprungantwort angefittet): PD-Regler mit Kraft- und Geschwindigkeitsgrenze
+PLANT_MASS = 30.0        # kg  (URDF: 18 kg Chassis + 12 kg Panel)
+PLANT_P = 650.0          # position_p_gain
+PLANT_D = 220.0          # position_d_gain
+PLANT_FMAX = 1000.0      # N   (effort-Limit)
+PLANT_VMAX = 4.0         # m/s (velocity-Limit)
+PLANT_FRIC = 50.0        # N   (Haftreibung/Coulomb, aus Endwert der Messung)
+
 NR_SCALE = 10.0
 D_SCALE = 5.0
 DR_SCALE = 30.0
@@ -41,7 +49,7 @@ DR_SCALE = 30.0
 @dataclass
 class CameraModel:
     """Einfaches Pinhole-Modell. WERTE AN DEIN URDF ANPASSEN (siehe check_camera_model.py)."""
-    cam_x: float = 9.6          # x-Position der Kamera in der Welt (Tor = 10.0)
+    cam_x: float = 9.6           # x-Position der Kamera in der Welt (Tor = 10.0)
     cam_z: float = 1.2           # Hoehe der Kamera ueber Boden
     hfov: float = 1.047            # horizontales Sichtfeld in rad (<horizontal_fov> in der SDF/URDF)
     width: int = 320
@@ -126,6 +134,45 @@ def sample_shot(rng, curve_prob=0.7):
 
 
 # ---------------------------------------------------------------- Keeper / Auswertung
+class KeeperPlant:
+    """Schlitten als PD-geregelte Masse: m*a = clip(P*(ziel-x) - D*v, +-Fmax) - Reibung, |v| <= vmax.
+    Reproduziert die gemessene Sprungantwort (10%/50%/90% von 3 m nach 0.14/0.44/0.84 s, Spitze 4 m/s)."""
+
+    def __init__(self, mass=PLANT_MASS, p=PLANT_P, d=PLANT_D, fmax=PLANT_FMAX, vmax=PLANT_VMAX, fric=PLANT_FRIC):
+        self.m, self.p, self.d, self.fmax, self.vmax, self.fric = mass, p, d, fmax, vmax, fric
+        self.x = 0.0
+        self.v = 0.0
+
+    def reset(self):
+        self.x = 0.0
+        self.v = 0.0
+
+    def advance(self, target, dt, sub=0.002):
+        """Integriert dt Sekunden; liefert die Positionen nach jedem Teilschritt (fuer exakte Auswertung zum Zeitpunkt T)."""
+        target = min(max(float(target), -SLIDE_LIMIT), SLIDE_LIMIT)
+        n = max(1, int(round(dt / sub)))
+        h = dt / n
+        x, v = self.x, self.v
+        out = []
+        for _ in range(n):
+            f = self.p * (target - x) - self.d * v
+            f = min(max(f, -self.fmax), self.fmax)
+            if abs(v) < 1e-4:
+                f = 0.0 if abs(f) <= self.fric else f - math.copysign(self.fric, f)
+            else:
+                f -= math.copysign(self.fric, v)
+            v += f / self.m * h
+            v = min(max(v, -self.vmax), self.vmax)
+            x += v * h
+            if x > SLIDE_LIMIT:
+                x, v = SLIDE_LIMIT, min(v, 0.0)
+            elif x < -SLIDE_LIMIT:
+                x, v = -SLIDE_LIMIT, max(v, 0.0)
+            out.append(x)
+        self.x, self.v = x, v
+        return np.array(out)
+
+
 def keeper_move(pos, target, dt, vmax=SLIDE_VMAX):
     target = float(np.clip(target, -SLIDE_LIMIT, SLIDE_LIMIT))
     step = float(np.clip(target - pos, -vmax * dt, vmax * dt))

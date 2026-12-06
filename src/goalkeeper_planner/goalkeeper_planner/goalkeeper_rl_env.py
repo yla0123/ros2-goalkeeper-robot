@@ -10,7 +10,9 @@ Aenderungen gegenueber v4:
 
 Umgebungsvariablen:
   GK_USE_SIM_TIME=1   Sim-Zeit statt Wall-Zeit (setzt voraus, dass /clock gebridged ist)
-  GK_SLIDE_VMAX=4.0   max. Schlittengeschwindigkeit des virtuellen Modells (in Surrogat gleich setzen!)
+  (v6) Observation, Reward und Auswertung benutzen die ECHTE Schlittenposition (Chassis-Pose aus Gazebo).
+  GK_DETECTOR=depth|hsv   Ballerkennung (Standard: Tiefen-Vordergrund)
+  GK_OBS_SOURCE=projected   Ballpose statt Kamera (Diagnose)
   GK_LOG_OBS=/pfad/obs_log.csv   schreibt Obs + Ballpose pro Step (fuer check_camera_model.py)
 """
 import math
@@ -46,13 +48,17 @@ class _RLBridgeNode(Node):
             parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, bool(use_sim_time))],
         )
         self.real_slide = 0.0         # echte Schlittenposition (Chassis-Pose aus Gazebo)
+        self.real_hist = deque(maxlen=4000)   # (t, y) der echten Schlittenposition
         self.slide_pos = 0.0          # virtuelles, ratenbegrenztes Keepermodell (wie im Surrogat)
         self._latest_bgr = None
+        self._depth_hist = deque(maxlen=10)   # (t, Tiefenbild in m)
+        self._depth_ref = None
         self.track = deque(maxlen=3000)   # (t, x, y, z) des Balls
         self.shot = None                  # dict aus /penalty_shooter/shot_info
         self.shot_rx_time = 0.0
 
         self.create_subscription(Image, '/goalkeeper/camera/image', self._on_image, 10)
+        self.create_subscription(Image, '/goalkeeper/camera/depth_image', self._on_depth, 10)
         self.create_subscription(
             TFMessage, '/world/goalkeeper_world/dynamic_pose/info', self._on_dynamic_pose_info, 10)
         self.create_subscription(Float64MultiArray, '/penalty_shooter/shot_info', self._on_shot_info, 10)
@@ -108,6 +114,7 @@ class _RLBridgeNode(Node):
                 heuristic = (bx, by, bz)
         if chassis_y is not None:
             self.real_slide = chassis_y
+            self.real_hist.append((self.now_s(), chassis_y))
         ball = named if named is not None else heuristic
         if ball is not None:
             self.track.append((self.now_s(), ball[0], ball[1], ball[2]))
@@ -138,6 +145,14 @@ class _RLBridgeNode(Node):
         self.slide_pos = 0.0
         self.publish_slide(0.0)
 
+    def real_at(self, t):
+        """Echte Schlittenposition zum Zeitpunkt t (lineare Interpolation des Verlaufs)."""
+        if not self.real_hist:
+            return self.real_slide
+        ts = np.array([p[0] for p in self.real_hist])
+        ys = np.array([p[1] for p in self.real_hist])
+        return float(np.interp(t, ts, ys))
+
     def wait_keeper_centered(self, tol=0.05, timeout_sim=4.0):
         """Wartet, bis der ECHTE Schlitten in der Mitte steht (sonst sieht die mitfahrende Kamera schief)."""
         t0 = self.now_s()
@@ -158,14 +173,73 @@ class _RLBridgeNode(Node):
         self._shoot_cli.call_async(Trigger.Request())
 
     # ------------------------------------------------------------- Wahrnehmung
+    def _on_depth(self, msg: Image):
+        if msg.height <= 0 or msg.width <= 0 or len(msg.data) == 0:
+            return
+        try:
+            if msg.encoding == '32FC1':
+                d = np.frombuffer(msg.data, dtype=np.float32).reshape((msg.height, msg.width))
+            elif msg.encoding == '16UC1':
+                d = np.frombuffer(msg.data, dtype=np.uint16).reshape((msg.height, msg.width)).astype(np.float32) * 0.001
+            else:
+                return
+        except ValueError:
+            return
+        self._depth_hist.append((self.now_s(), d.copy()))
+
+    def capture_reference(self, t_ref):
+        """Hintergrund-Tiefenbild: neuestes Bild vor t_ref (Ball ruht noch, Schlitten steht in der Mitte)."""
+        self._depth_ref = None
+        for t, d in reversed(self._depth_hist):
+            if t <= t_ref:
+                self._depth_ref = d
+                return True
+        if self._depth_hist:
+            self._depth_ref = self._depth_hist[0][1]
+        return False
+
+    def _detect_depth(self):
+        """Ballerkennung ueber Tiefen-Vordergrund (Ball ist naeher als der Hintergrund), unabhaengig von der Ballfarbe."""
+        if not self._depth_hist or self._depth_ref is None:
+            return 0.0, 0.0, 0.0, False
+        d, ref = self._depth_hist[-1][1], self._depth_ref
+        if d.shape != ref.shape:
+            return 0.0, 0.0, 0.0, False
+        h, w = d.shape
+        valid_c = np.isfinite(d) & (d > 0)
+        valid_r = np.isfinite(ref) & (ref > 0)
+        with np.errstate(invalid='ignore'):
+            fg = (valid_c & valid_r & ((ref - d) > 0.1)) | (valid_c & ~valid_r)
+        mask = fg.astype(np.uint8) * 255
+        n, _labels, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        best = None
+        for i in range(1, n):
+            x, y, bw, bh, area = [int(v) for v in stats[i]]
+            if area < 3 or area > 0.08 * w * h or bw == 0 or bh == 0:
+                continue
+            if not 0.6 <= bw / bh <= 1.6:
+                continue
+            if area / float(bw * bh) < 0.5:      # Kreis ~0.78, Quadrat 1.0
+                continue
+            if best is None or area > best[0]:
+                best = (area, float(cents[i][0]), float(cents[i][1]))
+        if best is None:
+            return 0.0, 0.0, 0.0, False
+        area, cx, cy = best
+        radius = math.sqrt(area / math.pi)
+        return (float(cx / (w * 0.5) - 1.0), float(1.0 - cy / (h * 0.5)),
+                float(radius / (min(w, h) * 0.5)), True)
+
     def detect(self):
         """GK_OBS_SOURCE=projected: Ballpose -> CameraModel (ohne echte Kamera, 1 Step Latenz)."""
         if os.environ.get('GK_OBS_SOURCE', 'camera') != 'projected':
+            if os.environ.get('GK_DETECTOR', 'depth') == 'depth':
+                return self._detect_depth()
             return self._detect_ball()
         t_ref = self.now_s() - 0.06
         for p_ in reversed(self.track):
             if p_[0] <= t_ref:
-                return _CAM.project((p_[1], p_[2], p_[3]), self.slide_pos)
+                return _CAM.project((p_[1], p_[2], p_[3]), self.real_at(p_[0]))
         return 0.0, 0.0, 0.0, False
 
     def _detect_ball(self):
@@ -248,7 +322,7 @@ class GoalkeeperRLEnv(gym.Env):
         log_path = os.environ.get('GK_LOG_OBS', '').strip()
         if log_path:
             self._log = open(log_path, 'w')
-            self._log.write('episode,step,elapsed,bx,by,bz,slide,nx,ny,nr,vis\n')
+            self._log.write('episode,step,elapsed,bx,by,bz,slide,nx,ny,nr,vis,real_slide\n')
         # evtl. schon laufende alte Schuesse ignorieren
         self._node.wait_clock(0.3)
         if self._node.shot is not None:
@@ -260,7 +334,7 @@ class GoalkeeperRLEnv(gym.Env):
             return
         b = self._node.track[-1] if self._node.track else (0, float('nan'), float('nan'), float('nan'))
         self._log.write(f"{self._episode},{self._step_count},{elapsed:.4f},{b[1]:.4f},{b[2]:.4f},{b[3]:.4f},"
-                        f"{self._node.slide_pos:.4f},{det[0]:.5f},{det[1]:.5f},{det[2]:.5f},{int(det[3])}\n")
+                        f"{self._node.slide_pos:.4f},{det[0]:.5f},{det[1]:.5f},{det[2]:.5f},{int(det[3])},{self._node.real_slide:.4f}\n")
         self._log.flush()
 
     def reset(self, seed=None, options=None):
@@ -288,9 +362,11 @@ class GoalkeeperRLEnv(gym.Env):
         self._t_kick = n.shot_rx_time
         self._el_prev = 0.0
         n.track.clear()   # nur Bahn dieses Schusses
+        n.capture_reference(n.shot_rx_time - 0.08)
 
         det = n.detect()
-        obs = self.builder.build(det, n.slide_pos, 0.0)
+        n.slide_pos = n.real_slide
+        obs = self.builder.build(det, n.real_slide, 0.0)
         self._log_row(0.0, det)
         return obs, {'target_y': self._shot['target_y']}
 
@@ -298,14 +374,13 @@ class GoalkeeperRLEnv(gym.Env):
         n = self._node
         a = float(np.clip(np.asarray(action, dtype=np.float32).reshape(-1)[0], -1.0, 1.0))
         self._step_count += 1
-        s_prev = n.slide_pos
+        s_prev = n.real_slide                      # echte Position (Chassis) vor dem Schritt
 
         n.publish_slide(a * SLIDE_LIMIT)
         n.wait_clock(self.step_dt)
 
         elapsed = n.now_s() - self._t_kick
-        dt_eff = float(np.clip(elapsed - self._el_prev, 1e-3, 3.0 * self.step_dt))
-        n.slide_pos = keeper_move(n.slide_pos, a * SLIDE_LIMIT, dt_eff, self.vmax)
+        n.slide_pos = n.real_slide                 # echte Position nach dem Schritt
 
         T = self._shot['T']
         y_shape = self._shot['target_y']          # Privileged Info NUR fuer den Reward
@@ -313,7 +388,7 @@ class GoalkeeperRLEnv(gym.Env):
         info = {'outcome': 'in_flight', 'slide_pos': n.slide_pos, 'tilt_pos': 0.0}
         terminated = elapsed >= T
         if terminated:
-            s_eval = interp_keeper(s_prev, n.slide_pos, self._el_prev, elapsed, T)
+            s_eval = n.real_at(self._t_kick + T)      # echter Schlitten, wenn der Ball die Torebene erreicht
             y_meas, src = n.estimate_y_goal(y_shape)
             outcome, dist = judge(y_meas, s_eval, self.catch)
             info.update(outcome=outcome, dist=dist, s_eval=s_eval, y_goal=y_meas, y_source=src,
@@ -327,7 +402,7 @@ class GoalkeeperRLEnv(gym.Env):
         self._el_prev = elapsed
 
         det = n.detect()
-        obs = self.builder.build(det, n.slide_pos, min(elapsed, 1.0))
+        obs = self.builder.build(det, n.real_slide, min(elapsed, 1.0))
         self._log_row(elapsed, det)
         return obs, float(reward), terminated, truncated, info
 
