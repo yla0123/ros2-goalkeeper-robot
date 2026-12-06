@@ -69,6 +69,10 @@ def generate_launch_description():
             '/model/goalkeeper_robot/joint_trajectory'
             '@trajectory_msgs/msg/JointTrajectory]'
             'gz.msgs.JointTrajectory',
+
+            '/model/soccer_ball/pose'
+            '@geometry_msgs/msg/PoseStamped'
+            '[gz.msgs.Pose',
         ],
         output='screen'
     )
@@ -91,7 +95,7 @@ def generate_launch_description():
         package='penalty_shooter',
         executable='shooter_node',
         output='screen',
-        parameters=[{'use_sim_time': True}],
+        parameters=[{'use_sim_time': True, 'random_seed': 42}],
     )
 
     goalkeeper_control = Node(

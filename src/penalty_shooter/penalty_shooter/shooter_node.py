@@ -9,6 +9,10 @@ import random
 from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
 
+import json
+from std_msgs.msg import String
+
+
 class PenaltyShooter(Node): 
     # inherit from Node
 
@@ -16,6 +20,8 @@ class PenaltyShooter(Node):
         super().__init__('penalty_shooter')
 
         self.publisher = self.create_publisher(EntityWrench, '/world/goalkeeper_world/wrench', 10)
+
+        self._shot_info_publisher = self.create_publisher(String, '/goalkeeper/shot_info', 10)
 
         self._curve_publisher = self.create_publisher(EntityWrench, '/world/goalkeeper_world/wrench/persistent', 10)
 
@@ -29,7 +35,7 @@ class PenaltyShooter(Node):
         self._ball_model_path = sim_share / 'models' / 'soccer_ball' / 'model.sdf'
 
         # start the shot after 1.5 sec
-        self._startup_timer = self.create_timer(1.5,self._start_shooting) 
+        self._startup_timer = self.create_timer(1, self._start_shooting) 
 
         # Initial position
         self._ball_x = -1.0
@@ -41,6 +47,13 @@ class PenaltyShooter(Node):
 
         self._curve_timer = None
         self._spawn_delay_timer = None
+
+        self._shot_id = 0
+
+        # random seed for collecting data
+        self.declare_parameter('random_seed', 42)
+        seed = self.get_parameter('random_seed').value
+        self._rng = random.Random(seed)
 
     def kick_ball(self):
 
@@ -57,6 +70,7 @@ class PenaltyShooter(Node):
         force_z = self._ball_mass * vz / dt
 
         # Publish a kick message 
+        self._publish_shot_info()
         kick_msg = self.create_wrench(force_x,force_y,force_z)
         self.publisher.publish(kick_msg)
 
@@ -195,20 +209,20 @@ class PenaltyShooter(Node):
     
     def generate_shot(self):
         target_x = self._goal_x
-        target_y = random.uniform(-3.2, 3.2)
-        target_z = random.uniform(0.3, 2.2)
-        flight_time = random.uniform(0.5, 0.9)
+        target_y = self._rng.uniform(-3.2, 3.2)
+        target_z = self._rng.uniform(0.3, 2.2)
+        flight_time = self._rng.uniform(0.5, 0.9)
 
         return target_x, target_y, target_z, flight_time
 
     def generate_curve_accel(self):
         # 30% straight shots
-        if random.random() < 0.3:
+        if self._rng.random() < 0.3:
             return 0.0
 
         # Otherwise curve left or right
-        direction = random.choice([-1.0, 1.0])
-        magnitude = random.uniform(2.0, 6.0)
+        direction = self._rng.choice([-1.0, 1.0])
+        magnitude = self._rng.uniform(2.0, 6.0)
 
         return direction * magnitude
     
@@ -229,6 +243,17 @@ class PenaltyShooter(Node):
         msg.wrench.torque.z = torque_z
 
         return msg
+
+    def _publish_shot_info(self):
+
+        self._shot_id += 1
+
+        info = {'shot_id': self._shot_id, 'kick_time_ns': self.get_clock().now().nanoseconds}
+
+        msg = String()
+        msg.data = json.dumps(info)
+
+        self._shot_info_publisher.publish(msg)
 
 
 

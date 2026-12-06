@@ -25,6 +25,8 @@ setup(
     entry_points={
         'console_scripts': [
             'camera = goalkeeper_planner.camera:main',
+            'planner = goalkeeper_planner.planner:main',
+            'data_collector = goalkeeper_planner.data_collector:main',
         ],
     },
 )
