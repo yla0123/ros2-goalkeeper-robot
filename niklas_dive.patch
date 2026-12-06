@@ -1,0 +1,860 @@
+--- a/src/goalkeeper_description/urdf/goalkeeper.urdf
++++ b/src/goalkeeper_description/urdf/goalkeeper.urdf
+@@ -266,9 +266,12 @@
+ 
+       <joint_name>tilt_joint</joint_name>
+       <initial_position>0.0</initial_position>
+-      <position_p_gain>1200</position_p_gain>
++      <!-- Side dive: stiffer tilt (panel ~17 kg m^2 about the pivot, w ~ 22 rad/s, zeta ~ 1).
++           Old P 1200 / D 400 reached only 0.54 rad 0.3 s after a 0.8 rad step; now ~0.76 rad
++           after 0.25 s. The slide gains are unchanged (KeeperPlant in goalkeeper_common). -->
++      <position_p_gain>8000</position_p_gain>
+       <position_i_gain>0</position_i_gain>
+-      <position_d_gain>400</position_d_gain>
++      <position_d_gain>700</position_d_gain>
+       <position_i_max>0</position_i_max>
+       <position_i_min>0</position_i_min>
+       <position_cmd_max>1500</position_cmd_max>
+--- a/src/goalkeeper_planner/goalkeeper_planner/camera.py
++++ b/src/goalkeeper_planner/goalkeeper_planner/camera.py
+@@ -0,0 +1,300 @@
++from collections import deque
++import math
++
++import cv2
++import numpy as np
++
++import rclpy
++from rclpy.node import Node
++from rclpy.qos import qos_profile_sensor_data
++
++from sensor_msgs.msg import Image, JointState
++from geometry_msgs.msg import PointStamped
++from cv_bridge import CvBridge
++
++from message_filters import Subscriber
++from message_filters import ApproximateTimeSynchronizer
++
++# Camera mount (URDF): robot at x=10, camera_joint xyz="-0.40 0 1.20" on keeper_chassis,
++# looking in -x. The camera rides on the slide, so its world y is the slide position.
++CAMERA_X = 9.6
++CAMERA_Z = 1.2
++BALL_RADIUS = 0.11
++
++
++class Camera(Node):
++
++    def __init__(self):
++        super().__init__('camera')
++
++        self.declare_parameter('show_image', True)
++        self.declare_parameter('show_every', 1)   # display every n-th frame (raise for a fast camera)
++        self._show_image = bool(self.get_parameter('show_image').value)
++        self._show_every = max(1, int(self.get_parameter('show_every').value))
++        self._frame_count = 0
++
++        self._bridge = CvBridge()
++
++        self._rgb_subscriber = Subscriber(self, Image,
++            '/goalkeeper/camera/image',
++            qos_profile=qos_profile_sensor_data
++        )
++
++        self._depth_subscriber = Subscriber(self, Image,
++            '/goalkeeper/camera/depth_image',
++            qos_profile=qos_profile_sensor_data
++        )
++
++        # Synchronize rgb camera and depth camera by timestamp
++        # (both come from the same RGB-D sensor with identical stamps; slop < half a 120 Hz frame)
++        self._sync = ApproximateTimeSynchronizer(
++            [self._rgb_subscriber, self._depth_subscriber],
++            queue_size=10,
++            slop=0.004
++        )
++
++        self._position_publisher = self.create_publisher(PointStamped,
++            '/goalkeeper/ball_position',
++            qos_profile=qos_profile_sensor_data
++        )
++
++        # Lateral camera position = slide joint position
++        self._slide_pos = 0.0
++        self._slide_hist = deque(maxlen=1000)    # (stamp, slide) for the exposure-time lookup
++        self.create_subscription(JointState, '/joint_states', self._joint_callback, 10)
++
++        self._sync.registerCallback(self._image_callback)
++        self.get_logger().info('Camera started')
++
++        # Background = farthest valid depth seen so far per pixel (NaN = never valid).
++        # Robust against an empty first frame and against the ball being in the first frame.
++        self._reference_depth = None
++        self._fg_count = None        # consecutive foreground frames per pixel
++        self.declare_parameter('absorb_frames', 20)   # 1 s at 20 Hz
++        self._absorb_frames = max(1, int(self.get_parameter('absorb_frames').value))
++        self._depth_threshold = 0.1  # meters
++        self._image_width = 320
++        self._image_height = 240
++        self._horizontal_fov = 1.047
++
++        self._fx = self._image_width / (2 * math.tan(self._horizontal_fov / 2))
++        self._fy = self._fx
++
++        self._cx = self._image_width / 2
++        self._cy = self._image_height / 2
++
++    def _joint_callback(self, msg):
++        for name, pos in zip(msg.name, msg.position):
++            if name == 'slide_joint':
++                self._slide_pos = float(pos)
++                t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
++                self._slide_hist.append((t, float(pos)))
++
++    def _slide_at(self, t):
++        """Slide (= camera) position when the image was taken. An image is ~50 ms old when it is
++        processed (20 Hz); the slide moves up to 4 m/s, so the latest position would shift the ball
++        by up to 0.2 m towards where the keeper is going (Gazebo: landing points ~10 % too wide)."""
++        if not self._slide_hist:
++            return self._slide_pos
++        ts = [p[0] for p in self._slide_hist]
++        if t >= ts[-1] or ts[-1] - ts[0] <= 0.0:
++            return self._slide_hist[-1][1]
++        return float(np.interp(t, ts, [p[1] for p in self._slide_hist]))
++
++    def _image_callback(self, rgb_msg, depth_msg):
++        self._frame_count += 1
++        show = self._show_image and self._frame_count % self._show_every == 0
++        frame = (self._bridge.imgmsg_to_cv2(rgb_msg, desired_encoding='bgr8').copy()
++                 if show else None)
++        depth = self._bridge.imgmsg_to_cv2(depth_msg, desired_encoding='passthrough')
++        depth = np.asarray(depth, dtype=np.float32)
++
++        mask = self._get_foreground_mask(depth)
++        detection = self._depth_ball_detect(mask)
++
++        if detection is not None:
++            x, y, w, h = detection
++            u = x + w // 2
++            v = y + h // 2
++            z = self._get_ball_depth(depth, u, v)
++
++            if z is not None:
++                # The depth image sees the FRONT surface of the ball -> ball centre is one radius further
++                z_center = z + BALL_RADIUS
++                # Pixel coordinates -> camera coordinates
++                xc, yc, zc = self._pixel_to_camera(u, v, z_center)
++                # Camera coordinates -> world coordinates
++                stamp = depth_msg.header.stamp.sec + depth_msg.header.stamp.nanosec * 1e-9
++                xw, yw, zw = self._camera_to_world(xc, yc, zc, self._slide_at(stamp))
++
++                self._publish_position(xw, yw, zw, depth_msg.header.stamp)
++                label = f'Ball: {z:.2f} m'
++            else:
++                label = 'Ball: invalid depth'
++
++            if show:
++                cv2.rectangle(frame, (x, y), (x + w, y + h), (0, 255, 0), 2)
++                cv2.putText(frame, label, (x, max(y - 8, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.4,
++                            (0, 255, 0), 1)
++
++        if show:
++            cv2.imshow('Goalkeeper Camera', frame)
++            cv2.waitKey(1)
++
++    def _hsv_ball_detect(self, frame):
++        # Alternative colour-based detector (currently unused)
++        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
++
++        # White masks
++        lower = (0, 0, 110)
++        upper = (179, 60, 255)
++        mask = cv2.inRange(hsv, lower, upper)
++        return self._best_round_blob(mask)
++
++    def _depth_ball_detect(self, mask):
++        return self._best_round_blob(mask)
++
++    def _best_round_blob(self, mask):
++        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
++
++        candidates = []
++        for contour in contours:
++            # Area filtering
++            area = cv2.contourArea(contour)
++            if area < 3:
++                continue
++
++            # Aspect ratio filtering
++            x, y, w, h = cv2.boundingRect(contour)
++            aspect_ratio = w / h
++
++            # the detect area should look like square
++            if not 0.6 <= aspect_ratio <= 1.6:
++                continue
++
++            # Circularity filtering
++            perimeter = cv2.arcLength(contour, True)
++
++            if perimeter == 0:
++                continue
++
++            circularity = 4 * math.pi * area / perimeter**2
++
++            if circularity < 0.5:
++                continue
++
++            candidates.append(contour)
++
++        if not candidates:
++            return None
++
++        ball = max(candidates, key=cv2.contourArea)
++
++        return cv2.boundingRect(ball)
++
++    def _get_ball_depth(self, depth, u, v):
++
++        h, w = depth.shape
++
++        # Extract a 3x3 region around the ball center
++        region = depth[
++            max(0, v - 1):min(h, v + 2),
++            max(0, u - 1):min(w, u + 2)
++        ]
++
++        # Remove invalid depth values
++        valid = region[np.isfinite(region) & (region > 0)]
++
++        if valid.size == 0:
++            return None
++
++        return float(np.median(valid))
++
++    def _get_foreground_mask(self, depth):
++
++        valid_current = np.isfinite(depth) & (depth > 0)
++        current = np.where(valid_current, depth, np.nan)
++
++        if self._reference_depth is None:
++            self._reference_depth = current
++            return np.zeros(depth.shape, dtype=np.uint8)
++
++        reference = self._reference_depth
++        valid_reference = np.isfinite(reference)
++
++        foreground = np.zeros(depth.shape, dtype=bool)
++
++        # Case 1: Both current and reference have valid depth -> object in front of background
++        both_valid = valid_current & valid_reference
++        foreground[both_valid] = (
++            reference[both_valid] - depth[both_valid] > self._depth_threshold
++        )
++
++        # Case 2: An object appears where there was no surface
++        foreground |= valid_current & ~valid_reference
++
++        # Update the background (farthest depth seen) only where nothing is in front of it.
++        # Pixels with no valid background (beyond the field / near the horizon) must NOT take the
++        # depth of a passing ball: otherwise these pixels slowly fill with old ball depths and later
++        # balls at a similar distance are no longer foreground (Gazebo, 20 Hz: after ~10 shots the
++        # ball was lost right after the kick). Something that stays in front for absorb_frames
++        # frames (e.g. a new static object) is absorbed.
++        if self._fg_count is None or self._fg_count.shape != foreground.shape:
++            self._fg_count = np.zeros(foreground.shape, dtype=np.int32)
++        self._fg_count = np.where(foreground, self._fg_count + 1, 0)
++        update = ~foreground | (self._fg_count >= self._absorb_frames)
++        self._reference_depth = np.where(update, np.fmax(reference, current), reference)
++
++        # Convert boolean array into OpenCV binary mask
++        mask = foreground.astype(np.uint8) * 255
++        return mask
++
++    def _pixel_to_camera(self, u, v, depth):
++        x = (u - self._cx) * depth / self._fx
++        y = (v - self._cy) * depth / self._fy
++        z = depth
++
++        return x, y, z
++
++    def _camera_to_world(self, x, y, z, slide):
++        # Camera looks in -x: optical axis -> -x, image right -> +y, image down -> -z
++        world_x = CAMERA_X - z
++        world_y = slide + x
++        world_z = CAMERA_Z - y
++
++        return world_x, world_y, world_z
++
++    def _publish_position(self, x, y, z, stamp):
++        msg = PointStamped()
++        msg.header.stamp = stamp
++        msg.header.frame_id = 'world'
++
++        msg.point.x = float(x)
++        msg.point.y = float(y)
++        msg.point.z = float(z)
++
++        self._position_publisher.publish(msg)
++
++    def destroy_node(self):
++        if self._show_image:
++            cv2.destroyAllWindows()
++        super().destroy_node()
++
++
++def main(args=None):
++    rclpy.init(args=args)
++
++    node = Camera()
++
++    try:
++        rclpy.spin(node)
++    except KeyboardInterrupt:
++        pass
++
++    node.destroy_node()
++    if rclpy.ok():
++        rclpy.shutdown()
++
++
++if __name__ == '__main__':
++    main()
+--- a/src/goalkeeper_planner/goalkeeper_planner/intercept.py
++++ b/src/goalkeeper_planner/goalkeeper_planner/intercept.py
+@@ -0,0 +1,191 @@
++"""Classical "predict and intercept" goalkeeper logic (ROS-free, used by the interceptor
++node and by the offline evaluation).
++
++1. ShotEstimator: physics fit of the ball flight from 3D measurements (camera.py).
++   Known: penalty spot (X0, Y0, Z0) and gravity. Unknown: kick time t0, vx, vy, vz and
++   the lateral curve acceleration a.
++     x(t) = X0 + vx * tau                       (tau = t - t0)
++     y(t) = Y0 + vy * tau + 0.5 * a * tau^2      (a only once the curve is observable)
++     z(t) = Z0 + vz * tau - 0.5 * g * tau^2
++   -> arrival time at the goal plane, landing point (y, z).
++   Straight-line model right after the kick (good for straight shots after ~0.1 s);
++   curve model once tau_max >= curve_after (curve becomes observable after ~0.2-0.3 s).
++
++2. InterceptPlanner: slide immediately to the predicted y. Where the slide will really be
++   when the ball arrives is predicted with KeeperPlant (Niklas' PD model of the slide, fitted
++   to Gazebo). If the upright keeper would not cover the ball there, tilt the panel (side
++   dive) - decided dive_lead s before the arrival and re-checked on every tick.
++
++3. keeper_blocks(): does the keeper geometry (URDF) cover a ball at (y, z) in the goal plane?
++"""
++import math
++
++import numpy as np
++
++from goalkeeper_planner.goalkeeper_common import (
++    BALL_RADIUS, BALL_X0, BALL_Y0, BALL_Z0, G, GOAL_X, SLIDE_LIMIT, KeeperPlant,
++)
++
++# ---------------------------------------------------------------- keeper geometry (URDF)
++PIVOT_Z = 0.22                  # tilt_joint origin above the chassis
++TILT_LIMIT = 1.0
++TILT_VMAX = 6.5
++# Panel shapes in the panel frame: w = lateral (panel y), u = along the panel (panel z)
++_RECT = [(-0.25, 0.0), (0.25, 0.0), (0.25, 1.13), (-0.25, 1.13)]            # rectangle_panel
++_DIAMOND = [(0.0, 1.03), (0.725, 1.48), (0.0, 1.93), (-0.725, 1.48)]         # diamond_panel.stl
++_CHASSIS = [(-0.425, 0.08), (0.425, 0.08), (0.425, 0.22), (-0.425, 0.22)]    # world dy, z (no tilt)
++
++
++def _seg_dist(p, a, b):
++    ax, ay = a
++    bx, by = b
++    px, py = p
++    dx, dy = bx - ax, by - ay
++    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
++    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
++
++
++def _poly_dist(p, poly):
++    """Signed distance to a convex polygon: > 0 outside, < 0 inside (minus the depth)."""
++    n = len(poly)
++    signs = []
++    for i in range(n):
++        (ax, ay), (bx, by) = poly[i], poly[(i + 1) % n]
++        signs.append((bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax))
++    d = min(_seg_dist(p, poly[i], poly[(i + 1) % n]) for i in range(n))
++    inside = all(s >= 0 for s in signs) or all(s <= 0 for s in signs)
++    return -d if inside else d
++
++
++def keeper_clearance(y_ball, z_ball, slide, tilt):
++    """Signed distance from the ball centre to the keeper outline in the goal plane (< 0 = inside)."""
++    dy, dz = y_ball - slide, z_ball - PIVOT_Z
++    # world -> panel frame (rotation about +x by `tilt`: panel axis leans to -y for tilt > 0)
++    c, s = math.cos(tilt), math.sin(tilt)
++    w = dy * c + dz * s
++    u = -dy * s + dz * c
++    d_panel = min(_poly_dist((w, u), _RECT), _poly_dist((w, u), _DIAMOND))
++    d_chassis = _poly_dist((dy, z_ball), _CHASSIS)
++    return min(d_panel, d_chassis)
++
++
++def keeper_blocks(y_ball, z_ball, slide, tilt, margin=0.0):
++    return keeper_clearance(y_ball, z_ball, slide, tilt) <= BALL_RADIUS + margin
++
++
++# ---------------------------------------------------------------- estimator
++class ShotEstimator:
++    def __init__(self, curve_after=0.05, min_points=3, min_curve_points=6, a_max=8.0,
++                 start_margin=0.5, vx_range=(5.0, 40.0)):
++        # start_margin: a measurement counts as "flying" only 0.5 m past the spot; the depth
++        # noise of the resting ball must never pass it (it would bias vx and t0).
++        # The curve acceleration is shrunk towards 0 by its own uncertainty (a*a^2/(a^2+(2se)^2)),
++        # so the fit moves smoothly from the straight model to the curve model as the bend
++        # becomes measurable; curve_after is only a lower bound.
++        self.curve_after = curve_after
++        self.vx_range = vx_range          # plausible ball speeds towards the goal [m/s]
++        self.min_points = min_points
++        self.min_curve_points = min_curve_points
++        self.a_max = a_max
++        self.start_margin = start_margin
++        self.reset()
++
++    def reset(self):
++        self.pts = []           # (t, x, y, z) of the flying ball
++
++    def add(self, t, x, y, z):
++        # only measurements of the flying ball between the penalty spot and the goal
++        if BALL_X0 + self.start_margin < x < GOAL_X + 0.3:
++            self.pts.append((float(t), float(x), float(y), float(z)))
++
++    @property
++    def kicked(self):
++        return len(self.pts) >= self.min_points
++
++    def estimate(self):
++        if not self.kicked:
++            return None
++        P = np.asarray(self.pts)
++        t, x, y, z = P[:, 0], P[:, 1], P[:, 2], P[:, 3]
++        t_ref = t[0]
++        vx, b = np.polyfit(t - t_ref, x, 1)
++        if not (self.vx_range[0] <= vx <= self.vx_range[1]):
++            return None                                  # too few / too noisy points yet
++        t0 = t_ref + (BALL_X0 - b) / vx                 # time the ball left the spot
++        tau = t - t0
++        tau_hit = (GOAL_X - BALL_X0) / vx
++
++        curve = tau.max() >= self.curve_after and len(tau) >= self.min_curve_points
++        dy = y - BALL_Y0
++        a = 0.0
++        if curve:
++            A = np.stack([tau, 0.5 * tau ** 2], axis=1)
++            coef, *_ = np.linalg.lstsq(A, dy, rcond=None)
++            a_raw = float(coef[1])
++            resid = dy - A @ coef
++            sigma2 = max(float(resid @ resid) / max(len(tau) - 2, 1), 1e-6)
++            se_a = math.sqrt(sigma2 * np.linalg.inv(A.T @ A)[1, 1])
++            se2 = (2.0 * se_a) ** 2                              # trust the bend at ~2 sigma
++            a = a_raw * a_raw ** 2 / (a_raw ** 2 + se2)          # shrink while not significant
++            a = float(np.clip(a, -self.a_max, self.a_max))
++            curve = abs(a) > 0.5 * abs(a_raw) and abs(a_raw) > 0.5
++        vy = float(np.dot(tau, dy - 0.5 * a * tau ** 2) / np.dot(tau, tau))
++        vz = float(np.dot(tau, z - BALL_Z0 + 0.5 * G * tau ** 2) / np.dot(tau, tau))
++
++        return {
++            't0': float(t0), 't_hit': float(t0 + tau_hit), 'vx': float(vx), 'vy': float(vy),
++            'vz': vz, 'a': float(a), 'model': 'curve' if curve else 'straight',
++            'y_goal': float(BALL_Y0 + vy * tau_hit + 0.5 * a * tau_hit ** 2),
++            'z_goal': float(BALL_Z0 + vz * tau_hit - 0.5 * G * tau_hit ** 2),
++            'n': len(tau),
++        }
++
++
++# ---------------------------------------------------------------- planner
++def predict_slide(slide_now, slide_vel, target, t_rem, plant_factory=KeeperPlant):
++    """Slide position after t_rem s of driving towards `target` (KeeperPlant from goalkeeper_common)."""
++    if t_rem <= 0.0:
++        return float(slide_now)
++    plant = plant_factory()
++    plant.x, plant.v = float(slide_now), float(slide_vel)
++    plant.advance(target, t_rem, sub=0.004)
++    return float(plant.x)
++
++
++class InterceptPlanner:
++    def __init__(self, dive_lead=0.35, enable_dive=True, plant_factory=KeeperPlant, cover_margin=0.20):
++        self.dive_lead = dive_lead
++        self.enable_dive = enable_dive
++        self.plant_factory = plant_factory
++        # Planning asks for more than "touches the ball": the ball centre has to be
++        # cover_margin - BALL_RADIUS (~9 cm) inside the keeper outline. Without it the smallest
++        # "just covering" tilt was chosen; in Gazebo balls overlapping the panel by 4-6 cm were
++        # only deflected and still went in (4 of 6 goals).
++        self.need = BALL_RADIUS - cover_margin
++        self._tilts = np.linspace(-TILT_LIMIT, TILT_LIMIT, 41)
++
++    def best_tilt(self, y_goal, z_goal, slide_at_hit):
++        """Smallest tilt that covers the ball with margin; if none does, the one that gets closest."""
++        if keeper_clearance(y_goal, z_goal, slide_at_hit, 0.0) <= self.need:
++            return 0.0
++        best, best_key = 0.0, None
++        for th in self._tilts:
++            d = keeper_clearance(y_goal, z_goal, slide_at_hit, th)
++            key = (max(d - self.need, 0.0), abs(th))
++            if best_key is None or key < best_key:
++                best, best_key = float(th), key
++        return best
++
++    def command(self, est, slide_now, slide_vel, t_now, slide_target=None):
++        """-> (slide_target, tilt_target, slide_at_hit).
++
++        slide_target=None: the planner drives the slide to the predicted landing point.
++        Otherwise another node (e.g. the RL policy) owns the slide and only the tilt is planned
++        around the target that node commanded."""
++        if slide_target is None:
++            slide_target = float(np.clip(est['y_goal'], -SLIDE_LIMIT, SLIDE_LIMIT))
++        t_rem = est['t_hit'] - t_now
++        if not self.enable_dive or t_rem > self.dive_lead:
++            return slide_target, 0.0, None
++        slide_at_hit = predict_slide(slide_now, slide_vel, slide_target, t_rem, self.plant_factory)
++        return slide_target, self.best_tilt(est['y_goal'], est['z_goal'], slide_at_hit), slide_at_hit
+--- a/src/goalkeeper_planner/goalkeeper_planner/interceptor.py
++++ b/src/goalkeeper_planner/goalkeeper_planner/interceptor.py
+@@ -0,0 +1,214 @@
++"""Landing-point prediction + side dive: camera.py 3D ball measurements -> slide + tilt.
++
++States:
++  WAIT   after a shot: ignore the rolling / bouncing ball until it lies on the penalty
++         spot again or has disappeared (respawn) for 0.5 s
++  ARMED  waiting for the kick (start state: before the first kick camera.py has the ball
++         in its background and does not report it)
++  TRACK  ball is flying: update the physics fit on every measurement, plan at rate_hz
++  then   return_delay s after the predicted arrival: back to the centre, tilt 0 -> WAIT
++
++No privileged information is used (no shot_info): the kick is detected from the
++measurements themselves, the kick time is estimated by the fit.
++
++control_slide:=true   the node also drives the slide to the predicted landing point
++control_slide:=false  "dive only": another node (e.g. an RL policy) owns /goalkeeper/slide_target;
++                      this node listens to that command and only plans the tilt around it
++
++The control node turns every message into a new trajectory, so targets are only sent when they
++change (deadband) plus a slow keep-alive.
++
++Topics:
++  in   /goalkeeper/ball_position (geometry_msgs/PointStamped, from camera.py)
++       /joint_states (slide/tilt position and velocity)
++       /goalkeeper/slide_target (only with control_slide:=false)
++  out  /goalkeeper/slide_target (only with control_slide:=true), /goalkeeper/tilt_target
++       /goalkeeper/predicted_landing (PointStamped: x = arrival time [s], y/z = landing point)
++"""
++from geometry_msgs.msg import PointStamped
++import rclpy
++from rclpy.node import Node
++from rclpy.qos import qos_profile_sensor_data
++from sensor_msgs.msg import JointState
++from std_msgs.msg import Float64
++
++from goalkeeper_planner.goalkeeper_common import BALL_X0
++from goalkeeper_planner.intercept import InterceptPlanner, ShotEstimator, keeper_blocks
++
++BALL_POSITION_TOPIC = '/goalkeeper/ball_position'
++
++
++class Interceptor(Node):
++    def __init__(self):
++        super().__init__('interceptor')
++        self.declare_parameter('rate_hz', 100.0)
++        self.declare_parameter('control_slide', True)
++        self.declare_parameter('dive_lead', 0.35)       # s before arrival from which a dive may be commanded
++        self.declare_parameter('curve_after', 0.05)     # s of flight before the curve term may be used
++        self.declare_parameter('return_delay', 0.5)     # s after arrival before re-centering
++        self.declare_parameter('enable_dive', True)
++        self.declare_parameter('deadband', 0.01)        # m / rad: smaller target changes are not sent
++        self.declare_parameter('keepalive', 0.25)       # s: resend unchanged targets this often
++        self.declare_parameter('max_gap', 0.2)          # s: larger gap between points before a kick -> restart
++        self.max_gap = float(self.get_parameter('max_gap').value)
++
++        self.control_slide = bool(self.get_parameter('control_slide').value)
++        self.est = ShotEstimator(curve_after=float(self.get_parameter('curve_after').value))
++        self.planner = InterceptPlanner(dive_lead=float(self.get_parameter('dive_lead').value),
++                                        enable_dive=bool(self.get_parameter('enable_dive').value))
++        self.return_delay = float(self.get_parameter('return_delay').value)
++        self.deadband = float(self.get_parameter('deadband').value)
++        self.keepalive = float(self.get_parameter('keepalive').value)
++
++        self.state = 'ARMED'
++        self.estimate = None
++        self.slide_pos = self.slide_vel = 0.0
++        self.tilt_pos = 0.0
++        self.ext_slide_target = 0.0     # slide command of another node (control_slide:=false)
++        self._first_pred_logged = False
++        self._dive_logged = False
++        self._at_hit = None             # keeper state when the ball reaches the goal plane
++        self._last_meas = None          # node time of the last measurement
++        self._track_start = 0.0
++        self._sent = {'slide': None, 'tilt': None}
++        self._sent_time = {'slide': -1e9, 'tilt': -1e9}
++
++        self.create_subscription(PointStamped, BALL_POSITION_TOPIC, self._ball_cb,
++                                 qos_profile_sensor_data)
++        self.create_subscription(JointState, '/joint_states', self._joint_cb, 10)
++        if self.control_slide:
++            self.slide_pub = self.create_publisher(Float64, '/goalkeeper/slide_target', 10)
++        else:
++            self.slide_pub = None
++            self.create_subscription(Float64, '/goalkeeper/slide_target', self._ext_slide_cb, 10)
++        self.tilt_pub = self.create_publisher(Float64, '/goalkeeper/tilt_target', 10)
++        self.pred_pub = self.create_publisher(PointStamped, '/goalkeeper/predicted_landing', 10)
++        self.create_timer(1.0 / float(self.get_parameter('rate_hz').value), self._tick)
++        self.get_logger().info(
++            'Interceptor started (%s), waiting for the ball on the penalty spot'
++            % ('slide + dive' if self.control_slide else 'dive only, slide from another node'))
++
++    def _now(self):
++        return self.get_clock().now().nanoseconds * 1e-9
++
++    def _joint_cb(self, msg):
++        vel = list(msg.velocity) if len(msg.velocity) == len(msg.name) else [0.0] * len(msg.name)
++        for name, pos, v in zip(msg.name, msg.position, vel):
++            if name == 'slide_joint':
++                self.slide_pos, self.slide_vel = float(pos), float(v)
++            elif name == 'tilt_joint':
++                self.tilt_pos = float(pos)
++
++    def _ext_slide_cb(self, msg):
++        self.ext_slide_target = float(msg.data)
++
++    def _ball_cb(self, msg):
++        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9   # exposure time
++        x, y, z = msg.point.x, msg.point.y, msg.point.z
++        self._last_meas = self._now()
++        at_spot = abs(x - BALL_X0) < 0.3 and abs(y) < 0.3
++
++        if self.state == 'WAIT' and at_spot:
++            self.state = 'ARMED'
++            self.est.reset()
++            return
++        if self.state == 'ARMED':
++            if at_spot:
++                return
++            # a kick gives a measurement every frame; older single points (ball lost by the
++            # camera, previous shot) must not be fitted together with the next kick
++            if self.est.pts and t - self.est.pts[-1][0] > self.max_gap:
++                self.est.reset()
++            self.est.add(t, x, y, z)
++            if self.est.kicked:
++                self.state = 'TRACK'
++                self._track_start = self._now()
++                self._first_pred_logged = self._dive_logged = False
++                self._at_hit = None
++                self.get_logger().info('Kick detected')
++        elif self.state == 'TRACK':
++            self.est.add(t, x, y, z)
++        if self.state == 'TRACK':
++            est = self.est.estimate()
++            if est is not None:
++                self.estimate = est
++                self._publish_prediction(est)
++                if not self._first_pred_logged:
++                    self._first_pred_logged = True
++                    self.get_logger().info(
++                        f"First prediction {t - est['t0']:.3f} s after kick: "
++                        f"y={est['y_goal']:.2f} z={est['z_goal']:.2f} "
++                        f"(arrival in {est['t_hit'] - t:.2f} s)")
++
++    def _publish_prediction(self, est):
++        msg = PointStamped()
++        msg.header.stamp = self.get_clock().now().to_msg()
++        msg.header.frame_id = 'world'
++        msg.point.x = est['t_hit']
++        msg.point.y = est['y_goal']
++        msg.point.z = est['z_goal']
++        self.pred_pub.publish(msg)
++
++    def _send(self, key, pub, value, now):
++        if pub is None:
++            return
++        last = self._sent[key]
++        if last is None or abs(value - last) > self.deadband or now - self._sent_time[key] > self.keepalive:
++            pub.publish(Float64(data=float(value)))
++            self._sent[key], self._sent_time[key] = value, now
++
++    def _publish(self, slide, tilt, now):
++        self._send('slide', self.slide_pub, slide, now)
++        self._send('tilt', self.tilt_pub, tilt, now)
++
++    def _tick(self):
++        now = self._now()
++        if self.state == 'WAIT' and (self._last_meas is None or now - self._last_meas > 0.5):
++            self.state = 'ARMED'                         # ball deleted / respawned
++            self.est.reset()
++        if self.state == 'TRACK' and self.estimate is None and now - self._track_start > 0.5:
++            self.get_logger().warn('Kick detection without a valid fit - ignoring')
++            self.state = 'WAIT'
++            self.est.reset()
++        if self.state != 'TRACK' or self.estimate is None:
++            self._publish(0.0, 0.0, now)
++            return
++        est = self.estimate
++        if self._at_hit is None and now >= est['t_hit']:
++            self._at_hit = (self.slide_pos, self.tilt_pos)
++        if now > est['t_hit'] + self.return_delay:
++            s, th = self._at_hit if self._at_hit else (self.slide_pos, self.tilt_pos)
++            covered = keeper_blocks(est['y_goal'], est['z_goal'], s, th)
++            self.get_logger().info(
++                f"Shot done ({est['model']} fit, {est['n']} pts): landing y={est['y_goal']:.2f} "
++                f"z={est['z_goal']:.2f}; keeper at arrival slide={s:.2f} tilt={th:.2f} "
++                f"-> {'covered' if covered else 'NOT covered'} (keeper geometry vs prediction)")
++            self.state, self.estimate = 'WAIT', None
++            self.est.reset()
++            self._publish(0.0, 0.0, now)
++            return
++        ext = None if self.control_slide else self.ext_slide_target
++        slide, tilt, slide_at_hit = self.planner.command(est, self.slide_pos, self.slide_vel, now, ext)
++        if tilt != 0.0 and not self._dive_logged:
++            self._dive_logged = True
++            self.get_logger().info(
++                f"Dive: tilt {tilt:+.2f} rad, {est['t_hit'] - now:.2f} s before arrival "
++                f"(landing y={est['y_goal']:.2f} z={est['z_goal']:.2f}, slide expected at {slide_at_hit:.2f})")
++        self._publish(slide, tilt, now)
++
++
++def main(args=None):
++    rclpy.init(args=args)
++    node = Interceptor()
++    try:
++        rclpy.spin(node)
++    except KeyboardInterrupt:
++        pass
++    finally:
++        node.destroy_node()
++        if rclpy.ok():
++            rclpy.try_shutdown()
++
++
++if __name__ == '__main__':
++    main()
+--- a/src/goalkeeper_planner/package.xml
++++ b/src/goalkeeper_planner/package.xml
+@@ -10,6 +10,9 @@
+   <depend>rclpy</depend>
+   <depend>sensor_msgs</depend>
+   <depend>cv_bridge</depend>
++  <depend>std_msgs</depend>
++  <depend>geometry_msgs</depend>
++  <depend>message_filters</depend>
+ 
+   <test_depend>ament_copyright</test_depend>
+   <test_depend>ament_flake8</test_depend>
+--- a/src/goalkeeper_planner/setup.py
++++ b/src/goalkeeper_planner/setup.py
+@@ -28,6 +28,8 @@
+             'ball_detector = goalkeeper_planner.ball_detector:main',
+             'train_goalkeeper_ppo = goalkeeper_planner.train_goalkeeper_ppo:main',
+             'rl_policy_node = goalkeeper_planner.rl_policy_node:main',
++            'camera = goalkeeper_planner.camera:main',
++            'interceptor = goalkeeper_planner.interceptor:main',
+         ],
+     },
+ )--- a/src/goalkeeper_sim/launch/goalkeeper.launch.py
++++ b/src/goalkeeper_sim/launch/goalkeeper.launch.py
+@@ -5,7 +5,7 @@
+ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
+ from launch.conditions import IfCondition
+ from launch.launch_description_sources import PythonLaunchDescriptionSource
+-from launch.substitutions import LaunchConfiguration
++from launch.substitutions import LaunchConfiguration, PythonExpression
+ from launch_ros.actions import Node
+ 
+ 
+@@ -22,6 +22,14 @@
+         default_value='true',
+         description='Whether to launch penalty_shooter shooter_node'
+     )
++    # train (default): unchanged behaviour for the RL env - shooter in manual_mode, Gazebo starts paused.
++    # demo: shooter shoots automatically, Gazebo runs, camera.py + interceptor (prediction + side dive).
++    mode_arg = DeclareLaunchArgument(
++        'mode', default_value='train', description='train | demo')
++    dive_only_arg = DeclareLaunchArgument(
++        'dive_only', default_value='false',
++        description='demo: interceptor drives only the tilt (slide comes from another node, e.g. an RL policy)')
++    is_demo = PythonExpression(["'", LaunchConfiguration('mode'), "' == 'demo'"])
+ 
+     set_env_vars = SetEnvironmentVariable(
+         name='GZ_SIM_RESOURCE_PATH',
+@@ -42,7 +50,10 @@
+         PythonLaunchDescriptionSource(
+             os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
+         ),
+-        launch_arguments={'gz_args': f'"{world_file}"'}.items()
++        # demo: '-r' starts the simulation right away
++        launch_arguments={'gz_args': PythonExpression([
++            "'-r \"", world_file, "\"' if '", LaunchConfiguration('mode'), "' == 'demo' else '\"",
++            world_file, "\"'"])}.items()
+     )
+ 
+     spawn_robot = Node(
+@@ -78,6 +89,17 @@
+         output='screen'
+     )
+ 
++    # Added: slide/tilt joint states (position + velocity) for camera.py and the interceptor
++    joint_state_bridge = Node(
++        package='ros_gz_bridge',
++        executable='parameter_bridge',
++        name='joint_state_bridge',
++        arguments=['/world/goalkeeper_world/model/goalkeeper_robot/joint_state'
++                   '@sensor_msgs/msg/JointState[gz.msgs.Model'],
++        remappings=[('/world/goalkeeper_world/model/goalkeeper_robot/joint_state', '/joint_states')],
++        output='screen'
++    )
++
+     camera_bridge = Node(
+         package='ros_gz_image',
+         executable='image_bridge',
+@@ -96,7 +118,9 @@
+         package='penalty_shooter',
+         executable='shooter_node',
+         output='screen',
+-        parameters=[{'use_sim_time': True, 'manual_mode': True, 'kick_delay': 1.0}],
++        parameters=[{'use_sim_time': True,
++                     'manual_mode': PythonExpression(["'", LaunchConfiguration('mode'), "' != 'demo'"]),
++                     'kick_delay': 1.0}],
+         condition=IfCondition(LaunchConfiguration('enable_shooter')),
+     )
+ 
+@@ -116,16 +140,39 @@
+         }]
+     )
+ 
++    # Added (demo): 3D ball position from RGB-D, then trajectory prediction + slide/dive
++    camera = Node(
++        package='goalkeeper_planner',
++        executable='camera',
++        output='screen',
++        parameters=[{'use_sim_time': True, 'show_image': False}],
++        condition=IfCondition(is_demo),
++    )
++
++    interceptor = Node(
++        package='goalkeeper_planner',
++        executable='interceptor',
++        output='screen',
++        parameters=[{'use_sim_time': True,
++                     'control_slide': PythonExpression(["'", LaunchConfiguration('dive_only'), "' != 'true'"])}],
++        condition=IfCondition(is_demo),
++    )
++
+     return LaunchDescription([
+         enable_shooter_arg,
++        mode_arg,
++        dive_only_arg,
+         set_env_vars,
+         gz_sim_launch,
+         robot_state_publisher_node,
+         spawn_robot,
+         bridge,
++        joint_state_bridge,
+         camera_bridge,
+         depth_bridge,
+         penalty_shooter,
+         goalkeeper_control,
+         camera_viewer,
++        camera,
++        interceptor,
+     ])
