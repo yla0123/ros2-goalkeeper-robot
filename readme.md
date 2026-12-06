@@ -95,4 +95,29 @@ colcon build --symlink-install
 source install/setup.bash
 ```
 
+### Start the 3 Training Processes Separately
+
+Run Gazebo, `goalkeeper_control`, and `train_goalkeeper_ppo` in three separate terminals. Keep `penalty_shooter` and `ball_detector` stopped during training so they do not interfere with episode resets or duplicate camera processing.
+
+* **Terminal 1 – Gazebo simulation:**
+  ```bash
+  source /opt/ros/jazzy/setup.bash
+  source ~/mie1075_ws/install/setup.bash
+  ros2 launch goalkeeper_sim goalkeeper.launch.py
+
+* **Terminal 2 – Goalkeeper controller:**
+  ```bash
+  source /opt/ros/jazzy/setup.bash
+  source ~/mie1075_ws/install/setup.bash
+  ros2 run goalkeeper_control control_node
+
+* **Terminal 3 – PPO training:**
+  ```bash
+  source /opt/ros/jazzy/setup.bash
+  source ~/mie1075_ws/install/setup.bash
+  ros2 run goalkeeper_planner train_goalkeeper_ppo
+
 For Python source changes inside packages built with `--symlink-install`, rebuilding may not always be necessary, but the running node should be restarted before testing the changes.
+
+
+
