@@ -1,13 +1,15 @@
 import numpy as np
 import torch
+import json
 from pathlib import Path
-from goalkeeper_planner.model import TrajectoryGRU
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 
+from std_msgs.msg import String
 from geometry_msgs.msg import PointStamped
+from goalkeeper_planner.model import TrajectoryGRU
 
 class Planner(Node):
 
@@ -24,54 +26,69 @@ class Planner(Node):
         self._model.eval()
 
         self._input_mean = checkpoint['input_mean']
-        self._input_std = checkpoint['input_std']
+        self._input_std  = checkpoint['input_std']
         self._num_frames = checkpoint['num_frames']
         self.get_logger().info(f'Loaded model: {model_path}')
         self.get_logger().info(f'Input frames: {self._num_frames}')
 
-        self._shot_gap = 0.5
         self._trajectory = []
         self._last_timestamp = None
         self._shot_id = 0
+        self._kick_time_ns = None
 
         self._ball_subscriber = self.create_subscription(PointStamped, '/goalkeeper/ball_position',
             self._ball_callback, qos_profile_sensor_data)
+        self._shot_subscriber = self.create_subscription(String, '/goalkeeper/shot_info', 
+            self._shot_callback, 10)
         self._target_publisher = self.create_publisher(PointStamped, '/goalkeeper/target_position',
             10)
         self.get_logger().info('Planner started')
 
+    def _shot_callback(self, msg):
+
+        info = json.loads(msg.data)
+
+        self._shot_id = info['shot_id']
+        self._kick_time_ns = info['kick_time_ns']
+        self._trajectory.clear()
+        self._last_timestamp = None
+
+        self.get_logger().info(f'New shot: {self._shot_id}')
 
     def _ball_callback(self, msg):
 
-        # Convert ROS timestamp to seconds
-        timestamp = (msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
-
-        # Ignore duplicate timestamps
-        if timestamp == self._last_timestamp:
+        # Wait for a new shot
+        if self._kick_time_ns is None:
             return
-
-        # Detect a new shot or simulation clock reset
-        if (self._last_timestamp is None
-            or timestamp - self._last_timestamp > self._shot_gap
-            or timestamp < self._last_timestamp
-        ):
-            self._trajectory.clear()
-            self._shot_id += 1
-
-            self.get_logger().info(f'New shot detected: {self._shot_id}')
-
-        self._last_timestamp = timestamp
-
-        # Only collect the first N measurements
+        
+        # Ignore detections after making a prediction
         if len(self._trajectory) >= self._num_frames:
             return
+
+        timestamp_ns = (msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec)
+
+        # Reject observations before the kick
+        if timestamp_ns < self._kick_time_ns:
+            return
+
+        # Reject observations more than 1 second after kick
+        if timestamp_ns - self._kick_time_ns > 1_000_000_000:
+            return
+
+        # Reject duplicate or out-of-order observations
+        if (self._last_timestamp is not None
+            and timestamp_ns <= self._last_timestamp):
+            return
+
+        self._last_timestamp = timestamp_ns
+
+        timestamp = timestamp_ns * 1e-9
 
         self._trajectory.append([timestamp, msg.point.x, msg.point.y, msg.point.z])
 
         # Once we have enough measurements, predict
         if len(self._trajectory) == self._num_frames:
             self._predict()
-
 
     def _predict(self):
 

@@ -6,6 +6,9 @@ from launch.actions import IncludeLaunchDescription, SetEnvironmentVariable
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 
+from pathlib import Path
+from launch.actions import ExecuteProcess
+
 def generate_launch_description():
     # Locate the installed simulation and robot-description resources.
     sim_pkg = get_package_share_directory('goalkeeper_sim')
@@ -15,6 +18,12 @@ def generate_launch_description():
     world_file  = os.path.join(sim_pkg, 'worlds', 'goalkeeper_world.sdf')
     urdf_file   = os.path.join(desc_pkg, 'urdf', 'goalkeeper.urdf')
     models_path = os.path.join(sim_pkg, 'models')
+
+    # Workspace and planner paths
+    workspace_path = Path.home() / 'mie1075_ws'
+    planner_path = (workspace_path / 'src' / 'goalkeeper_planner')
+    python_path = (workspace_path / '.venv' / 'bin' / 'python')
+    model_path = (planner_path / 'models' / 'gru_300shots_5frames.pt')
 
     # Add local model resources while preserving existing resource paths.
     set_env_vars = SetEnvironmentVariable(
@@ -97,14 +106,12 @@ def generate_launch_description():
         output='screen',
         parameters=[{'use_sim_time': True, 'random_seed': 44}],
     )
-
     goalkeeper_control = Node(
         package='goalkeeper_control',
         executable='control_node',
         output='screen',
         parameters=[{'use_sim_time': True}]
     )
-
     camera = Node(
         package='goalkeeper_planner',
         executable='camera',
@@ -112,6 +119,19 @@ def generate_launch_description():
         parameters=[{
             'use_sim_time': True
         }]
+    )
+    # We use ExecuteProcess() for GRU planner because it requires venv
+    planner = ExecuteProcess(
+        cmd=[
+            str(python_path),
+            '-m',
+            'goalkeeper_planner.planner',
+            '--ros-args',
+            '-p', 'use_sim_time:=true',
+            '-p', f'model_path:={model_path}'
+        ],
+        cwd=str(planner_path),
+        output='screen'
     )
     return LaunchDescription([
         set_env_vars,
@@ -122,6 +142,7 @@ def generate_launch_description():
         camera_bridge,
         depth_bridge,
         penalty_shooter,
+        planner,
         goalkeeper_control,
         camera,
     ])

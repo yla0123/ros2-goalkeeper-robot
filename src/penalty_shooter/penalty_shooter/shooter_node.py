@@ -79,7 +79,7 @@ class PenaltyShooter(Node):
         self._curve_publisher.publish(curve_msg)
 
         self.get_logger().info('Ball kicked!')
-        self._reset_timer = self.create_timer(1.5, self._reset_after_shot)
+        self._reset_timer = self.create_timer(2.5, self._reset_after_shot)
         self._curve_timer = self.create_timer(flight_time, self._stop_curve)
 
         # self.get_logger().info(
