@@ -51,12 +51,12 @@
       </material>
     </visual>
 
-    <collision name="chassis_collision">
+    <!-- <collision name="chassis_collision">
       <origin xyz="0 0 0.15" rpy="0 0 0"/>
       <geometry>
         <box size="0.75 0.85 0.14"/>
       </geometry>
-    </collision>
+    </collision> -->
 
     <!-- Wheels are passive geometry. The slide_joint provides lateral motion. -->
     <visual name="front_left_wheel_visual">
@@ -69,12 +69,12 @@
       </material>
     </visual>
 
-    <collision name="front_left_wheel_collision">
+    <!-- <collision name="front_left_wheel_collision">
       <origin xyz="0.27 0.385 0.075" rpy="1.57079632679 0 0"/>
       <geometry>
         <cylinder radius="0.075" length="0.08"/>
       </geometry>
-    </collision>
+    </collision> -->
 
     <visual name="front_right_wheel_visual">
       <origin xyz="0.27 -0.385 0.075" rpy="1.57079632679 0 0"/>
@@ -84,12 +84,12 @@
       <material name="wheel_material"/>
     </visual>
 
-    <collision name="front_right_wheel_collision">
+    <!-- <collision name="front_right_wheel_collision">
       <origin xyz="0.27 -0.385 0.075" rpy="1.57079632679 0 0"/>
       <geometry>
         <cylinder radius="0.075" length="0.08"/>
       </geometry>
-    </collision>
+    </collision> -->
 
     <visual name="rear_left_wheel_visual">
       <origin xyz="-0.27 0.385 0.075" rpy="1.57079632679 0 0"/>
@@ -98,13 +98,13 @@
       </geometry>
       <material name="wheel_material"/>
     </visual>
-
+<!-- 
     <collision name="rear_left_wheel_collision">
       <origin xyz="-0.27 0.385 0.075" rpy="1.57079632679 0 0"/>
       <geometry>
         <cylinder radius="0.075" length="0.08"/>
       </geometry>
-    </collision>
+    </collision> -->
 
     <visual name="rear_right_wheel_visual">
       <origin xyz="-0.27 -0.385 0.075" rpy="1.57079632679 0 0"/>
@@ -114,12 +114,12 @@
       <material name="wheel_material"/>
     </visual>
 
-    <collision name="rear_right_wheel_collision">
+    <!-- <collision name="rear_right_wheel_collision">
       <origin xyz="-0.27 -0.385 0.075" rpy="1.57079632679 0 0"/>
       <geometry>
         <cylinder radius="0.075" length="0.08"/>
       </geometry>
-    </collision>
+    </collision> -->
 
   </link>
 
@@ -199,12 +199,12 @@
       </material>
     </visual>
 
-    <collision name="rectangle_panel_collision">
+    <!-- <collision name="rectangle_panel_collision">
       <origin xyz="0 0 0.565" rpy="0 0 0"/>
       <geometry>
         <box size="0.04 0.50 1.13"/>
       </geometry>
-    </collision>
+    </collision> -->
 
     <visual name="diamond_panel_visual">
       <origin xyz="-0.04 0 1.48" rpy="0 0 0"/>
@@ -216,12 +216,12 @@
       </material>
     </visual>
 
-    <collision name="diamond_panel_collision">
+    <!-- <collision name="diamond_panel_collision">
       <origin xyz="-0.04 0 1.48" rpy="0 0 0"/>
       <geometry>
         <mesh filename="package://goalkeeper_description/meshes/diamond_panel.stl"/>
       </geometry>
-    </collision>
+    </collision> -->
 
     <visual name="keeper_front_decal">
       <origin xyz="0 0 -0.22" rpy="0 0 0"/>

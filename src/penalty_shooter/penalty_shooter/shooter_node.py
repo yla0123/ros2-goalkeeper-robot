@@ -35,7 +35,7 @@ class PenaltyShooter(Node):
         self._ball_model_path = sim_share / 'models' / 'soccer_ball' / 'model.sdf'
 
         # start the shot after 1.5 sec
-        self._startup_timer = self.create_timer(1, self._start_shooting) 
+        self._startup_timer = self.create_timer(1.5, self._start_shooting) 
 
         # Initial position
         self._ball_x = -1.0
@@ -51,7 +51,7 @@ class PenaltyShooter(Node):
         self._shot_id = 0
 
         # random seed for collecting data
-        self.declare_parameter('random_seed', 42)
+        self.declare_parameter('random_seed', 44)
         seed = self.get_parameter('random_seed').value
         self._rng = random.Random(seed)
 

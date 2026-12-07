@@ -31,7 +31,7 @@ class DataCollector(Node):
         self._max_shot_duration = 1.2
 
         # Dataset location
-        self._dataset_path = (Path.home() / 'mie1075_ws' / 'dataset' / 'dataset.jsonl')
+        self._dataset_path = (Path.home() / 'mie1075_ws' / 'dataset' / 'dataset_extra.jsonl')
 
         self._dataset_path.parent.mkdir(parents=True, exist_ok=True)
 

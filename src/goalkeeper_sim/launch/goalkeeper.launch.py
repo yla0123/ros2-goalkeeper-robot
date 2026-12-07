@@ -95,7 +95,7 @@ def generate_launch_description():
         package='penalty_shooter',
         executable='shooter_node',
         output='screen',
-        parameters=[{'use_sim_time': True, 'random_seed': 42}],
+        parameters=[{'use_sim_time': True, 'random_seed': 44}],
     )
 
     goalkeeper_control = Node(
