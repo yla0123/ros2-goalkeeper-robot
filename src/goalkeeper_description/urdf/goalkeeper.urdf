@@ -266,9 +266,12 @@
 
       <joint_name>tilt_joint</joint_name>
       <initial_position>0.0</initial_position>
-      <position_p_gain>1200</position_p_gain>
+      <!-- Side dive: stiffer tilt (panel ~17 kg m^2 about the pivot, w ~ 22 rad/s, zeta ~ 1).
+           Old P 1200 / D 400 reached only 0.54 rad 0.3 s after a 0.8 rad step; now ~0.76 rad
+           after 0.25 s. The slide gains are unchanged (KeeperPlant in goalkeeper_common). -->
+      <position_p_gain>8000</position_p_gain>
       <position_i_gain>0</position_i_gain>
-      <position_d_gain>400</position_d_gain>
+      <position_d_gain>700</position_d_gain>
       <position_i_max>0</position_i_max>
       <position_i_min>0</position_i_min>
       <position_cmd_max>1500</position_cmd_max>

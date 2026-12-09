@@ -5,7 +5,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 
 
@@ -22,6 +22,14 @@ def generate_launch_description():
         default_value='true',
         description='Whether to launch penalty_shooter shooter_node'
     )
+    # train (default): unchanged behaviour for the RL env - shooter in manual_mode, Gazebo starts paused.
+    # demo: shooter shoots automatically, Gazebo runs, camera.py + interceptor (prediction + side dive).
+    mode_arg = DeclareLaunchArgument(
+        'mode', default_value='train', description='train | demo')
+    dive_only_arg = DeclareLaunchArgument(
+        'dive_only', default_value='false',
+        description='demo: interceptor drives only the tilt (slide comes from another node, e.g. an RL policy)')
+    is_demo = PythonExpression(["'", LaunchConfiguration('mode'), "' == 'demo'"])
 
     set_env_vars = SetEnvironmentVariable(
         name='GZ_SIM_RESOURCE_PATH',
@@ -42,7 +50,10 @@ def generate_launch_description():
         PythonLaunchDescriptionSource(
             os.path.join(get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')
         ),
-        launch_arguments={'gz_args': f'"{world_file}"'}.items()
+        # demo: '-r' starts the simulation right away
+        launch_arguments={'gz_args': PythonExpression([
+            "'-r \"", world_file, "\"' if '", LaunchConfiguration('mode'), "' == 'demo' else '\"",
+            world_file, "\"'"])}.items()
     )
 
     spawn_robot = Node(
@@ -78,6 +89,17 @@ def generate_launch_description():
         output='screen'
     )
 
+    # Added: slide/tilt joint states (position + velocity) for camera.py and the interceptor
+    joint_state_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='joint_state_bridge',
+        arguments=['/world/goalkeeper_world/model/goalkeeper_robot/joint_state'
+                   '@sensor_msgs/msg/JointState[gz.msgs.Model'],
+        remappings=[('/world/goalkeeper_world/model/goalkeeper_robot/joint_state', '/joint_states')],
+        output='screen'
+    )
+
     camera_bridge = Node(
         package='ros_gz_image',
         executable='image_bridge',
@@ -96,7 +118,9 @@ def generate_launch_description():
         package='penalty_shooter',
         executable='shooter_node',
         output='screen',
-        parameters=[{'use_sim_time': True, 'manual_mode': True, 'kick_delay': 1.0}],
+        parameters=[{'use_sim_time': True,
+                     'manual_mode': PythonExpression(["'", LaunchConfiguration('mode'), "' != 'demo'"]),
+                     'kick_delay': 1.0}],
         condition=IfCondition(LaunchConfiguration('enable_shooter')),
     )
 
@@ -116,16 +140,39 @@ def generate_launch_description():
         }]
     )
 
+    # Added (demo): 3D ball position from RGB-D, then trajectory prediction + slide/dive
+    camera = Node(
+        package='goalkeeper_planner',
+        executable='camera',
+        output='screen',
+        parameters=[{'use_sim_time': True, 'show_image': False}],
+        condition=IfCondition(is_demo),
+    )
+
+    interceptor = Node(
+        package='goalkeeper_planner',
+        executable='interceptor',
+        output='screen',
+        parameters=[{'use_sim_time': True,
+                     'control_slide': PythonExpression(["'", LaunchConfiguration('dive_only'), "' != 'true'"])}],
+        condition=IfCondition(is_demo),
+    )
+
     return LaunchDescription([
         enable_shooter_arg,
+        mode_arg,
+        dive_only_arg,
         set_env_vars,
         gz_sim_launch,
         robot_state_publisher_node,
         spawn_robot,
         bridge,
+        joint_state_bridge,
         camera_bridge,
         depth_bridge,
         penalty_shooter,
         goalkeeper_control,
         camera_viewer,
+        camera,
+        interceptor,
     ])

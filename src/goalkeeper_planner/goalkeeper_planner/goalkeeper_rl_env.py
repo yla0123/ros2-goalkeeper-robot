@@ -139,7 +139,8 @@ class _RLBridgeNode(Node):
     # ------------------------------------------------------------- Aktoren
     def publish_slide(self, target):
         self.slide_pub.publish(Float64(data=float(np.clip(target, -SLIDE_LIMIT, SLIDE_LIMIT))))
-        self.tilt_pub.publish(Float64(data=0.0))
+        if __import__("os").environ.get("GK_TILT_EXTERNAL", "0") != "1":
+            self.tilt_pub.publish(Float64(data=0.0))
 
     def reset_keeper(self):
         self.slide_pos = 0.0

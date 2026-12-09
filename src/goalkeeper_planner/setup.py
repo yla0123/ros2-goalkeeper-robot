@@ -28,6 +28,8 @@ setup(
             'ball_detector = goalkeeper_planner.ball_detector:main',
             'train_goalkeeper_ppo = goalkeeper_planner.train_goalkeeper_ppo:main',
             'rl_policy_node = goalkeeper_planner.rl_policy_node:main',
+            'camera = goalkeeper_planner.camera:main',
+            'interceptor = goalkeeper_planner.interceptor:main',
         ],
     },
 )
