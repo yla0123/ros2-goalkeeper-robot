@@ -74,22 +74,28 @@ source install/setup.bash
 ```bash
 ros2 launch goalkeeper_sim goalkeeper.launch.py
 ```
+
+
+## Start Demo
 ### Terminal 1: Simulation
 
-```pkill -f "gz sim" 2>/dev/null; sleep 2
+```bash
+pkill -f "gz sim" 2>/dev/null; sleep 2
 cd ~/mie1075_ws_tilt && source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 launch goalkeeper_sim goalkeeper.launch.py
 ```
 
 ### Terminal 2: Camera and Tilt
 
-```cd ~/mie1075_ws_tilt && source /opt/ros/jazzy/setup.bash && source install/setup.bash
+```bash
+cd ~/mie1075_ws_tilt && source /opt/ros/jazzy/setup.bash && source install/setup.bash
 ros2 run goalkeeper_planner camera --ros-args -p use_sim_time:=true -p show_image:=false &
 ros2 run goalkeeper_planner interceptor --ros-args -p use_sim_time:=true -p control_slide:=false
 ```
 
 ### Terminal 3: RL-Policy
-```cd ~/mie1075_ws_tilt/scripts_v5 && source /opt/ros/jazzy/setup.bash && source ~/mie1075_ws_tilt/install/setup.bash
+```bash
+cd ~/mie1075_ws_tilt/scripts_v5 && source /opt/ros/jazzy/setup.bash && source ~/mie1075_ws_tilt/install/setup.bash
 GK_TILT_EXTERNAL=1 N=20 TAG=demo python3 eval_gazebo_3d.py ~/mie1075_ws_tilt/rl_models_v5/surrogate/surrogate_v6.zip
 ```
 
