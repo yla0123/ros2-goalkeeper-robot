@@ -18,16 +18,18 @@ The project is developed and tested using the following environment:
   Contains the physical description of the goalkeeper robot, including the URDF model, mesh files, RGB-D camera, and joint definitions for lateral sliding and body tilting.
 
 - **`goalkeeper_sim`**  
-  Contains the Gazebo world, simulation models, ROS-Gazebo bridges, and the main launch file used to start the complete simulation.
+  Contains the Gazebo world and simulation models, plus separate launch files for the GRU and RL simulations. Both launches set up the ROS–Gazebo bridges.
 
 - **`penalty_shooter`**  
   Contains the ROS 2 node responsible for generating penalty shots with randomized target positions, flight times, launch velocities, and curved trajectories.
 
-- **`goalkeeper_control`**  
-  Contains the low-level goalkeeper control node. It receives desired goalkeeper motion targets and publishes joint trajectory commands for the sliding and tilting joints.
-
 - **`goalkeeper_planner`**  
-  Contains the perception and planning components of the goalkeeper system. The current camera viewer node subscribes to the goalkeeper RGB camera stream and displays the incoming images. Future nodes will handle ball detection, 3D position estimation, trajectory prediction, and interception planning.
+  Detects the ball with the RGB-D camera and feeds a sequence of 3D ball positions into a trained gated recurrent unit (GRU). The GRU predicts where the ball will cross the goal plane and publishes that result for `goalkeeper_control`.
+
+- **`goalkeeper_control`**  
+  Receives the GRU planner’s predicted goal-plane crossing on `/goalkeeper/target_position`, chooses slide and tilt targets, and sends joint trajectory commands to Gazebo.
+  
+- **`goalkeeper_rl`** trains and evaluates a slide policy with Proximal Policy Optimization (PPO) in a Python surrogate and runs the bundled checkpoint in Gazebo. The RL simulation runs independently of `goalkeeper_planner` and `goalkeeper_control`, using its own camera processing, policy runner, and joint controller. Its hybrid mode adds tilt with a classical interceptor. [RL package guide](src/goalkeeper_rl/readme.md)
 
 ## System Components
 
@@ -36,10 +38,9 @@ The project is developed and tested using the following environment:
 - RGB-D camera perception
 - Camera image visualization
 - Goalkeeper lateral and tilting motion control
-- Ball detection and tracking *(in development)*
-- 3D ball position estimation *(in development)*
-- Ball trajectory prediction *(planned)*
-- Interception planning *(planned)*
+- Ball detection, tracking, and 3D position estimation
+- GRU goal-plane prediction and interception control
+- PPO slide control with optional classical tilt
 
 ## Build and Launch
 
@@ -71,19 +72,23 @@ source install/setup.bash
 
 ### 5. Launch the simulation
 
+By default, both launches start the shared Gazebo world, goalkeeper robot, ROS–Gazebo bridges, and automatic penalty shooter. Run one launch per simulation session. Both use `~/mie1075_ws/.venv/bin/python` for model inference.
+
+#### GRU simulation
+
 ```bash
-ros2 launch goalkeeper_sim goalkeeper.launch.py
+ros2 launch goalkeeper_sim gru_sim.launch.py
 ```
 
-The launch file starts the main components of the simulation, including:
+The RGB-D camera estimates the ball’s 3D position. `goalkeeper_planner` uses the GRU to predict where the ball will cross the goal plane. `goalkeeper_control` takes that prediction and commands the slide and tilt joints. [GRU launch file](src/goalkeeper_sim/launch/gru_sim.launch.py)
 
-- Gazebo Harmonic
-- Soccer field and goal environment
-- Goalkeeper robot
-- ROS-Gazebo bridges
-- Penalty shooter node
+#### RL simulation
 
-The penalty shooter automatically generates repeated penalty shots during the simulation.
+```bash
+ros2 launch goalkeeper_sim rl_sim.launch.py
+```
+
+This launch runs the RL stack independently, with the bundled PPO model and its own joint controller. The default `hybrid` mode uses PPO for slide and a classical interceptor for tilt. Add `control_mode:=ppo` to keep the panel upright. [RL launch file](src/goalkeeper_sim/launch/rl_sim.launch.py) · [RL setup and evaluation guide](src/goalkeeper_rl/readme.md)
 
 ### Rebuilding After Changes
 

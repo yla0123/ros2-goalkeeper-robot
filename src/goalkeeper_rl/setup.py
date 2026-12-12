@@ -10,6 +10,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/models', ['models/surrogate_v6.zip']),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -24,6 +25,10 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'rl_shooter = goalkeeper_rl.shooter:main',
+            'rl_camera = goalkeeper_rl.camera:main',
+            'rl_control = goalkeeper_rl.control:main',
+            'rl_interceptor = goalkeeper_rl.interceptor:main',
         ],
     },
 )
