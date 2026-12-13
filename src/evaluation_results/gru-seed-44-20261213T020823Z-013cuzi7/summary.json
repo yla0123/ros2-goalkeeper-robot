@@ -1,0 +1,16 @@
+{
+  "mode": "gru",
+  "rl_control_mode": null,
+  "seed": 44,
+  "checkpoint": "/home/yla0123/mie1075_ws/src/goalkeeper_planner/models/gru_300shots_5frames.pt",
+  "checkpoint_sha256": "73c233d2448a0344ca01abcb677d984facb5821c2ba70ab44890049087ae972c",
+  "requested_shots": 100,
+  "recorded_shots": 100,
+  "scored_shots": 100,
+  "goal": 68,
+  "saved": 32,
+  "unscored": 0,
+  "goal_rate": 0.68,
+  "complete": true,
+  "error": null
+}

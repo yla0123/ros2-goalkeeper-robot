@@ -1,0 +1,16 @@
+{
+  "mode": "rl",
+  "rl_control_mode": "hybrid",
+  "seed": 44,
+  "checkpoint": "/home/yla0123/mie1075_ws/src/goalkeeper_rl/models/surrogate_v6.zip",
+  "checkpoint_sha256": "7ae29124dd515d2f912f4f03edbf528fb0b42503dafac8a3caf8eb9173f05f5e",
+  "requested_shots": 100,
+  "recorded_shots": 100,
+  "scored_shots": 100,
+  "goal": 16,
+  "saved": 84,
+  "unscored": 0,
+  "goal_rate": 0.16,
+  "complete": true,
+  "error": null
+}

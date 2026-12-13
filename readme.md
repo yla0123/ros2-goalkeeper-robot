@@ -12,6 +12,10 @@ The project is developed and tested using the following environment:
 - **Build System:** `colcon`
 - **Languages:** C++ and Python
 
+## Demonstration
+
+![GRU Goalkeeper Demo](demo.gif)
+
 ## Package Overview
 
 - **`goalkeeper_description`**  
@@ -28,8 +32,10 @@ The project is developed and tested using the following environment:
 
 - **`goalkeeper_control`**  
   Receives the GRU planner’s predicted goal-plane crossing on `/goalkeeper/target_position`, chooses slide and tilt targets, and sends joint trajectory commands to Gazebo.
-  
+
 - **`goalkeeper_rl`** trains and evaluates a slide policy with Proximal Policy Optimization (PPO) in a Python surrogate and runs the bundled checkpoint in Gazebo. The RL simulation runs independently of `goalkeeper_planner` and `goalkeeper_control`, using its own camera processing, policy runner, and joint controller. Its hybrid mode adds tilt with a classical interceptor. [RL package guide](src/goalkeeper_rl/readme.md)
+
+- **`goalkeeper_evaluation`** runs the GRU, RL, and known-target oracle on 100 seeded penalties per run in Gazebo. It scores each shot from the simulated ball trajectory and writes per-shot CSV results and a JSON summary. Using the same seed gives all three setups the same shots. [Evaluation guide](src/goalkeeper_evaluation/readme.md)
 
 ## System Components
 
@@ -101,3 +107,16 @@ source install/setup.bash
 ```
 
 For Python source changes inside packages built with `--symlink-install`, rebuilding may not always be necessary, but the running node should be restarted before testing the changes.
+
+## Evaluation
+
+All three Gazebo runs used seed `44` and the same 100 penalties. Every shot was scored. [Evaluation setup](src/goalkeeper_evaluation/readme.md)
+
+| Setup | Shots | Goals | Saved | Save rate | 
+| --- | ---: | ---: | ---: | ---: | 
+| GRU (`gru_300shots_5frames.pt`) | 100 | 68 | 32 | 32% | 
+| RL hybrid (`surrogate_v6.zip`) | 100 | 16 | 84 | 84% | 
+| Oracle | 100 | 15 | 85 | 85% | 
+
+The oracle gives the GRU controller the shooter’s intended target at kick time. RL hybrid uses PPO for slide and a classical interceptor for tilt. On this shot sequence, RL hybrid finished one percentage point below the known-target baseline.
+
