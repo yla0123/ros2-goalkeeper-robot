@@ -14,7 +14,7 @@ The project is developed and tested using the following environment:
 
 ## Demonstration
 
-![GRU Goalkeeper Demo](demo.gif)
+![GRU Goalkeeper Demo](src/evaluation_results/demo.gif)
 
 ## Package Overview
 
