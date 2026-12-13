@@ -1,0 +1,16 @@
+{
+  "mode": "oracle",
+  "rl_control_mode": null,
+  "seed": 44,
+  "checkpoint": null,
+  "checkpoint_sha256": null,
+  "requested_shots": 100,
+  "recorded_shots": 100,
+  "scored_shots": 100,
+  "goal": 15,
+  "no_goal": 85,
+  "unscored": 0,
+  "goal_rate": 0.15,
+  "complete": true,
+  "error": null
+}

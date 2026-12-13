@@ -13,10 +13,18 @@ log/
 __pycache__/
 *.pyc
 
+# Python virtual environments
+.venv/
+venv/
+
 # VS Code
 .vscode/
 
 # OS files
 .DS_Store
 Thumbs.db
+
+*Zone.Identifier
+*.log
+
 
