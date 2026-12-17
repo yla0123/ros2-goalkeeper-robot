@@ -63,7 +63,10 @@ class Camera(Node):
 
         mask = self._get_foreground_mask(depth)
         detection = self._depth_ball_detect(mask)
-        #cv2.imshow('Depth Foreground Mask', mask)
+
+        # hsv_mask = self._hsv_ball_detect(frame)
+        # cv2.imshow('RGB Image', frame)
+        # cv2.imshow('Depth Foreground Mask', mask)
 
         if detection is not None:
             x, y, w, h = detection
@@ -98,7 +101,7 @@ class Camera(Node):
         lower = (0, 0, 110)
         upper = (179, 60, 255)
         mask = cv2.inRange(hsv, lower, upper)
-        #cv2.imshow('White Mask', mask)
+        cv2.imshow('HSV Mask', mask)
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
         candidates = []
