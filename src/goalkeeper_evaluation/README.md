@@ -1,10 +1,10 @@
 # Goalkeeper Evaluation
 
-Run the GRU, PPO, or known-target baseline on 100 penalties in Gazebo. Each run starts its own simulation with the production keeper nodes and a seeded evaluation shooter. Use the same seed across runs to compare matching shot IDs. Seeds 42 and 43 are reserved for GRU training data and are rejected. [Training dataset](../../dataset/readme.md)
+Run the GRU, PPO, or known-target baseline on 100 penalties in Gazebo. Each run starts its own simulation with the production keeper nodes and a seeded evaluation shooter. Use the same seed across runs to compare matching shot IDs. Seeds 42 and 43 are reserved for GRU training data and are rejected. [Training dataset](../../dataset/README.md)
 
 ## Run a benchmark
 
-From the workspace root, set up the existing model dependencies in `~/mie1075_ws/.venv`, then build and source the ROS 2 Jazzy workspace. [RL dependencies](../goalkeeper_rl/readme.md)
+From the workspace root, set up the existing model dependencies in `~/mie1075_ws/.venv`, then build and source the ROS 2 Jazzy workspace. [RL dependencies](../goalkeeper_rl/README.md)
 
 ```bash
 source /opt/ros/jazzy/setup.bash

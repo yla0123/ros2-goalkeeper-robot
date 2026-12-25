@@ -33,9 +33,9 @@ The project is developed and tested using the following environment:
 - **`goalkeeper_control`**  
   Receives the GRU planner’s predicted goal-plane crossing on `/goalkeeper/target_position`, chooses slide and tilt targets, and sends joint trajectory commands to Gazebo.
 
-- **`goalkeeper_rl`** trains and evaluates a slide policy with Proximal Policy Optimization (PPO) in a Python surrogate and runs the bundled checkpoint in Gazebo. The RL simulation runs independently of `goalkeeper_planner` and `goalkeeper_control`, using its own camera processing, policy runner, and joint controller. Its hybrid mode adds tilt with a classical interceptor. [RL package guide](src/goalkeeper_rl/readme.md)
+- **`goalkeeper_rl`** trains and evaluates a slide policy with Proximal Policy Optimization (PPO) in a Python surrogate and runs the bundled checkpoint in Gazebo. The RL simulation runs independently of `goalkeeper_planner` and `goalkeeper_control`, using its own camera processing, policy runner, and joint controller. Its hybrid mode adds tilt with a classical interceptor. [RL package guide](src/goalkeeper_rl/README.md)
 
-- **`goalkeeper_evaluation`** runs the GRU, RL, and known-target oracle on 100 seeded penalties per run in Gazebo. It scores each shot from the simulated ball trajectory and writes per-shot CSV results and a JSON summary. Using the same seed gives all three setups the same shots. [Evaluation guide](src/goalkeeper_evaluation/readme.md)
+- **`goalkeeper_evaluation`** runs the GRU, RL, and known-target oracle on 100 seeded penalties per run in Gazebo. It scores each shot from the simulated ball trajectory and writes per-shot CSV results and a JSON summary. Using the same seed gives all three setups the same shots. [Evaluation guide](src/goalkeeper_evaluation/README.md)
 
 ## System Components
 
@@ -94,7 +94,7 @@ The RGB-D camera estimates the ball’s 3D position. `goalkeeper_planner` uses t
 ros2 launch goalkeeper_sim rl_sim.launch.py
 ```
 
-This launch runs the RL stack independently, with the bundled PPO model and its own joint controller. The default `hybrid` mode uses PPO for slide and a classical interceptor for tilt. Add `control_mode:=ppo` to keep the panel upright. [RL launch file](src/goalkeeper_sim/launch/rl_sim.launch.py) · [RL setup and evaluation guide](src/goalkeeper_rl/readme.md)
+This launch runs the RL stack independently, with the bundled PPO model and its own joint controller. The default `hybrid` mode uses PPO for slide and a classical interceptor for tilt. Add `control_mode:=ppo` to keep the panel upright. [RL launch file](src/goalkeeper_sim/launch/rl_sim.launch.py) · [RL setup and evaluation guide](src/goalkeeper_rl/README.md)
 
 ### Rebuilding After Changes
 
@@ -110,7 +110,7 @@ For Python source changes inside packages built with `--symlink-install`, rebuil
 
 ## Evaluation
 
-All three Gazebo runs used seed `44` and the same 100 penalties. Every shot was scored. [Evaluation setup](src/goalkeeper_evaluation/readme.md)
+All three Gazebo runs used seed `44` and the same 100 penalties. Every shot was scored. [Evaluation setup](src/goalkeeper_evaluation/README.md)
 
 | Setup | Shots | Goals | Saved | Save rate | 
 | --- | ---: | ---: | ---: | ---: | 
